@@ -1,0 +1,227 @@
+# Builds and tests justEq on macOS, Windows and Linux, and uploads the plug-ins (shared with justStem & justComp).
+# Pushing a v* tag (matching the CMake version, e.g. v0.0.1) also zips each plug-in format (VST3, and AU
+# on macOS), builds the macOS .pkg installer, and creates a draft GitHub release with SHA256SUMS.
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+  JUSTEQ_NO_UPDATE_CHECK: 1 # tests and validators open the editor; no network from CI
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15,     name: macOS,   pluginval: pluginval_macOS.zip,   pv: pluginval.app/Contents/MacOS/pluginval } # Apple Silicon
+          - { os: windows-2022, name: Windows, pluginval: pluginval_Windows.zip, pv: pluginval.exe }
+          - { os: ubuntu-24.04, name: Linux,   pluginval: pluginval_Linux.zip,   pv: pluginval }
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Linux packages (JUCE needs these)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libasound2-dev libjack-jackd2-dev libfreetype-dev \
+            libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev \
+            libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libcurl4-openssl-dev xvfb
+
+      - name: Ninja (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ninja
+
+      - name: MSVC environment (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') { "$($Matches[1])=$($Matches[2])" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV }
+          }
+
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build
+
+      # A fresh Windows has no Visual C++ runtime: justEq must link it in.
+      - name: Check the Visual C++ runtime (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="build/justEq_artefacts/Release/VST3/justEq.vst3/Contents/x86_64-win/justEq.vst3"
+          test -f "$bin"
+          deps="$(dumpbin //dependents "$bin")"
+          if printf '%s\n' "$deps" | grep -iqE "msvcp140|vcruntime140"; then
+            echo "::error::$bin still needs the Visual C++ runtime"; exit 1
+          fi
+          echo "justEq links the Visual C++ runtime in"
+
+      - name: DSP + AI self-test
+        run: ./build/justeq_selftest
+
+      - name: Test plug-in UI and audio
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a build/justeq_uitest_artefacts/Release/justeq_uitest build/screenshots
+          else
+            build/justeq_uitest_artefacts/Release/justeq_uitest build/screenshots
+          fi
+
+      - name: pluginval (strictness 10)
+        shell: bash
+        run: |
+          curl -sSL -o pv.zip "https://github.com/Tracktion/pluginval/releases/latest/download/${{ matrix.pluginval }}"
+          unzip -oq pv.zip -d pv
+          PV="pv/${{ matrix.pv }}"
+          chmod +x "$PV" || true
+          RUN=""
+          if [ "$RUNNER_OS" = "Linux" ]; then RUN="xvfb-run -a"; fi
+          $RUN "$PV" --strictness-level 10 --validate-in-process --validate build/justEq_artefacts/Release/VST3/justEq.vst3
+
+      - name: AU validation (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          ditto build/justEq_artefacts/Release/AU/justEq.component ~/Library/Audio/Plug-Ins/Components/justEq.component
+          killall -9 AudioComponentRegistrar || true
+          auval -v aufx Je01 Cvtl
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: justEq-${{ matrix.name }}
+          path: |
+            build/justEq_artefacts/Release/VST3
+            build/justEq_artefacts/Release/AU
+            build/screenshots
+          if-no-files-found: error
+
+      # Release zips: one per plug-in format, the bundle at the top of the zip.
+      - name: Zip for release
+        if: env.RELEASE == 'true'
+        shell: bash
+        run: |
+          ver="${GITHUB_REF_NAME#v}"
+          cmake_ver=$(sed -n 's/^project(justEq VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          if [ "${ver%%-*}" != "$cmake_ver" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME doesn't match the CMake version $cmake_ver"; exit 1
+          fi
+          out="$PWD/release"; mkdir -p "$out"
+          cd build/justEq_artefacts/Release
+          pack() { # <folder> <bundle> <format>
+            local zip="$out/justEq-$ver-${{ matrix.name }}-$3.zip"
+            if [ "$RUNNER_OS" = macOS ]; then ditto -c -k --keepParent "$1/$2" "$zip"
+            elif [ "$RUNNER_OS" = Windows ]; then (cd "$1" && 7z a -tzip -bd "$zip" "$2" >/dev/null)
+            else (cd "$1" && zip -qry "$zip" "$2"); fi
+          }
+          pack VST3 justEq.vst3 VST3
+          if [ "$RUNNER_OS" = macOS ]; then pack AU justEq.component AU; fi
+          ls -l "$out"
+
+      - name: Build macOS installer (.pkg)
+        if: env.RELEASE == 'true' && runner.os == 'macOS'
+        shell: bash
+        run: |
+          ver="${GITHUB_REF_NAME#v}"
+          cmake_ver=$(sed -n 's/^project(justEq VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          out="$PWD/release"
+          stage="$PWD/build/pkg-stage"
+          rm -rf "$stage"
+          art="$PWD/build/justEq_artefacts/Release"
+          for kind in vst3 au; do mkdir -p "$stage/roots/$kind" "$stage/scripts/$kind"; done
+          ditto "$art/VST3/justEq.vst3" "$stage/roots/vst3/justEq.vst3"
+          ditto "$art/AU/justEq.component" "$stage/roots/au/justEq.component"
+
+          make_postinstall() {
+            cat > "$1" <<EOS
+          #!/bin/sh
+          if [ -e "\$2/$2" ]; then
+              xattr -rd com.apple.quarantine "\$2/$2" 2>/dev/null || true
+          fi
+          exit 0
+          EOS
+            chmod 755 "$1"
+          }
+          make_postinstall "$stage/scripts/vst3/postinstall" "justEq.vst3"
+          make_postinstall "$stage/scripts/au/postinstall" "justEq.component"
+
+          build_component() {
+            local kind="$1" id="$2" loc="$3"
+            xattr -cr "$stage/roots/$kind"
+            pkgbuild --analyze --root "$stage/roots/$kind" "$stage/$kind.plist"
+            plutil -replace 0.BundleIsRelocatable -bool false "$stage/$kind.plist"
+            pkgbuild --root "$stage/roots/$kind" --component-plist "$stage/$kind.plist" \
+              --scripts "$stage/scripts/$kind" --identifier "$id" --version "$cmake_ver" \
+              --install-location "$loc" "$stage/$kind.pkg"
+          }
+          build_component vst3 com.justeq.justeq.vst3 /Library/Audio/Plug-Ins/VST3
+          build_component au com.justeq.justeq.au /Library/Audio/Plug-Ins/Components
+
+          cat > "$stage/distribution.xml" <<EOS
+          <?xml version="1.0" encoding="utf-8"?>
+          <installer-gui-script minSpecVersion="2">
+              <title>justEq $ver</title>
+              <options customize="always" require-scripts="false" hostArchitectures="arm64"/>
+              <domains enable_anywhere="false" enable_currentUserHome="true" enable_localSystem="true"/>
+              <choices-outline>
+                  <line choice="vst3"/>
+                  <line choice="au"/>
+              </choices-outline>
+              <choice id="vst3" title="VST3 Plug-in" description="Installs justEq.vst3 to Library/Audio/Plug-Ins/VST3">
+                  <pkg-ref id="com.justeq.justeq.vst3"/>
+              </choice>
+              <choice id="au" title="Audio Unit (AU) Plug-in" description="Installs justEq.component to Library/Audio/Plug-Ins/Components (Logic, GarageBand)">
+                  <pkg-ref id="com.justeq.justeq.au"/>
+              </choice>
+              <pkg-ref id="com.justeq.justeq.vst3" version="$cmake_ver">vst3.pkg</pkg-ref>
+              <pkg-ref id="com.justeq.justeq.au" version="$cmake_ver">au.pkg</pkg-ref>
+          </installer-gui-script>
+          EOS
+
+          productbuild --distribution "$stage/distribution.xml" --package-path "$stage" "$out/justEq-$ver-macOS.pkg"
+          rm -rf "$stage"
+          ls -lh "$out"
+
+      - name: Upload release assets
+        if: env.RELEASE == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.name }}
+          path: |
+            release/*.zip
+            release/*.pkg
+          compression-level: 0 # already compressed
+          if-no-files-found: error
+
+  # A draft release with the installer and zips, once every platform built and passed its tests.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: release
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd release && sha256sum *.zip *.pkg > SHA256SUMS && cat SHA256SUMS)
+          pre=(); case "$GITHUB_REF_NAME" in *-*) pre=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" release/*.zip release/*.pkg release/SHA256SUMS --repo "$GITHUB_REPOSITORY" --draft "${pre[@]}" \
+            --title "justEq ${GITHUB_REF_NAME#v}" --generate-notes
