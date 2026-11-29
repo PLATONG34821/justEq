@@ -55,6 +55,14 @@ pluginval --strictness-level 10 --validate-in-process --validate ~/Library/Audio
   with `--train-curve` it trains the `CurveModel` MLP (`CurveModelWeights.h`) strictly on the train split
   (85/15 train/val), sweeps `LearnTuning` on val, and reports the held-out test split with the full
   pipeline (rendering + `refineOnAudio`).
+- `justeq_host_test` (macOS, CI too): loads the INSTALLED `justEq.vst3` and `justEq.component` through
+  JUCE's real VST3 and AU hosting and checks, per format: the latency the host sees in every phase mode /
+  resolution / Tame, with a sample-exact PDC null against it; Linear Phase edits while playing (no clicks);
+  session recall through the wrapper; the editor; and shared spectra across formats, track names, a second
+  host process, and closed instances dropping out.
+- `tools/waveform_check.py <justeq_host_test>` (macOS, needs Tracktion Waveform 14+): renders justEq VST3
+  and AU tracks inside a real DAW with Waveform's headless renderer and checks latency compensation,
+  state recall and transparency against a dry track.
 - `auval` (macOS) and [pluginval](https://github.com/Tracktion/pluginval) (strictness 10, all three
   OSes in CI) validate host integration, parameter thread safety, bus layouts, state restore and GUI
   handling.
@@ -86,7 +94,7 @@ src/io/        Network (JUCE).
   UpdateCheck.*  once-a-day GitHub Releases version check (disabled via JUSTEQ_NO_UPDATE_CHECK)
   InstanceShare.*  memory-mapped live-spectrum slots shared by every justEq instance (Unmask vs)
 src/plugin/    The plug-in.
-  PluginProcessor.*  170 APVTS parameters (12 bands x 13 + 14 globals), lock-free SPSC audio
+  PluginProcessor.*  171 APVTS parameters (12 bands x 13 + 15 globals), lock-free SPSC audio
                      FIFO (Main + Ext SC) to AI thread, live spectrum ring buffers, warnings,
                      13 factory presets + .jeqpreset user presets, Undo / Redo, A/B compare
   PluginEditor.*     940 × 580 dark-glass window, Band / AI / Output tabs, active band chips
@@ -111,7 +119,7 @@ cmake/         Packaging (macOS ad-hoc signing and local plug-in install).
 
 `<app data>` is `~/Library` on macOS, `%APPDATA%` on Windows and `~/.config` on Linux; `<support dir>`
 is `~/Library/Application Support` on macOS, `%APPDATA%` on Windows and `~/.config` on Linux.
-DAW projects store all 170 parameters, the Unmask vs target plus the learned AI bands/summary (not the 15 s audio buffer—press
+DAW projects store all 171 parameters, the Unmask vs target plus the learned AI bands/summary (not the 15 s audio buffer—press
 Learn again to match a reference after reopening a project).
 
 ## Under the hood
@@ -125,22 +133,27 @@ Learn again to match a reference after reopening a project).
   to match |H| at DC, the centre frequency and Nyquist) and then mapped back onto the TPT SVF, whose
   three outputs span every 2nd-order numerator. So the curve keeps its analog shape up to Nyquist
   while the modulation-safe SVF structure (rather than a Direct Form biquad) carries dynamic EQ.
-  Gain-only moves refresh the matched coefficients every 4th sample.
+  Gain-only moves refresh the matched coefficients every 4th sample. The first-order section of 6 and
+  18 dB/oct cuts is matched the same way (Vicanek's matched one-pole: impulse-invariant pole, numerator
+  matching the analog magnitude at DC and Nyquist).
 - **Dynamic detection:** at a band's centre frequency the SVF's bandpass and lowpass states have equal
   magnitude and are exactly 90° apart, so on bass bands the detector adds the quadrature state's
   power. That cancels the 2f ripple that otherwise distorts fast low-frequency dynamic EQ
   (50 Hz mid-knee 3rd harmonic: −56 dB before, below −160 dB now). The blend fades out above 400 Hz.
-- **Linear Phase mode:** the exact analog magnitude of all static bands is sampled on a 16384-point grid
-  (32768 / 65536 at higher rates), turned into a Kaiser-windowed (β = 8) symmetric FIR, and folded
+- **Linear Phase mode:** the exact analog magnitude of all static bands is sampled on an 8192 / 16384 /
+  32768-point grid for Low / Medium / High resolution (doubled at 88.2 / 96 kHz, and again above), turned into a Kaiser-windowed (β = 8) symmetric FIR, and folded
   with Mid/Side bands into a 2×2 L/R matrix, then run by a 512-sample uniformly partitioned FFT
-  convolver (latency taps/2 + 512 = 8704 samples at 48 kHz). Edits are designed on a background
+  convolver (latency taps/2 + 512: 4608 / 8704 / 16896 samples at 48 kHz). Changing resolution changes
+  the latency, so the output is silent for the moment it takes to design the new filter. Edits are designed on a background
   thread and crossfaded in over 4 blocks. Dynamic bands run as zero-latency SVFs on top of the FIR
   with their sidechain delayed to match; All Pass bands have no effect in this mode.
 - **Spectral dynamics:** 1024-sample Hann frames (2048 / 4096 at higher rates), 2× zero padding, 75 %
-  overlap, both channels in one complex FFT. Peaks are measured on ~15 ms averaged bin power against
-  a ±1/6-octave log envelope, the gain mask is smoothed in time (4 ms / 80 ms) and across bins, and its
+  overlap, both channels in one complex FFT. Peaks are measured on ~15 ms averaged bin power in the lane
+  each band listens to (L/R linked for Stereo bands, or L, R, Mid, Side) against a robust ±1/6-octave log
+  envelope, the gain mask is smoothed in time (4 ms / 80 ms) and across bins, and its
   impulse response is windowed to the padding so it never wraps (latency 1.5 frames). Spectral bands
-  only cut; Mid/Side placement acts on both channels.
+  only cut. Gains are applied per lane: L/R masks first, then Mid/Side masks. The deepest gain per
+  frequency is sent to the display, which draws Spectral bands and Tame as their real reduction curve.
 - **Tame:** the Spectral stage's 13th slot: the same resonance detector over 60 Hz..16 kHz with no band
   shape, depth set by the Tame knob. Latency is added only while Tame (or any Spectral band) is on.
 - **Mix page:** reads every instance's shared spectrum (5×/s) and runs the Smart Unmask masking model in

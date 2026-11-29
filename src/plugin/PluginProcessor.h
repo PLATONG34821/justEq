@@ -29,6 +29,7 @@ public:
         float outputPeakDb = -100.0f;
         float autoGainDb = 0.0f;
         float tameDb = 0.0f; // live whole-track Tame reduction (dB, <= 0)
+        std::array<float, justeq::SpectralDynamics::kDisplayPoints> spectralDb {}; // live Spectral / Tame reduction curve
         float inputLufs = -70.0f;
         float outputLufsEst = -70.0f;
         float crestDb = 0.0f;
@@ -214,6 +215,7 @@ private:
     std::atomic<float>* pInvert = nullptr;
     std::atomic<float>* pCharacter = nullptr;
     std::atomic<float>* pTame = nullptr;
+    std::atomic<float>* pLinearRes = nullptr;
     std::atomic<float>* pProfile = nullptr;
     std::atomic<float>* pIntensity = nullptr;
     std::atomic<float>* pAnalyzerTilt = nullptr;
@@ -252,6 +254,7 @@ private:
     std::atomic<float> meterOutPeakDb { -100.0f };
     std::atomic<float> meterAutoGainDb { 0.0f };
     std::atomic<float> meterTameDb { 0.0f };
+    std::array<std::atomic<float>, justeq::SpectralDynamics::kDisplayPoints> meterSpectralDb {};
     std::atomic<float> meterInLufs { -70.0f };
     std::atomic<float> meterOutLufsEst { -70.0f };
     std::atomic<float> meterCrestDb { 0.0f };

@@ -256,6 +256,10 @@ justEqEditor::justEqEditor (justEqProcessor& p)
     listenMenu = std::make_unique<ChoiceMenu> (apvts, "listen", "Listen");
     tiltMenu   = std::make_unique<ChoiceMenu> (apvts, "analyzer_tilt", "Tilt");
     rangeMenu  = std::make_unique<ChoiceMenu> (apvts, "display_range", "Scale");
+    resolutionMenu = std::make_unique<ChoiceMenu> (apvts, "linear_res", "Res");
+    resolutionMenu->setTooltip ("Linear Phase resolution: Low (~96 ms latency, looser low end), Medium (~181 ms) or "
+                                "High (~352 ms, sharpest low cuts) at 44.1 / 48 kHz");
+    addChildComponent (*resolutionMenu);
     characterMenu = std::make_unique<ChoiceMenu> (apvts, "character", "Character");
     characterMenu->setTooltip ("Analog Character: Clean, Subtle (gentle odd harmonics) or Warm (adds even harmonics). "
                                "Only bands that boost or cut are coloured; 0 dB stays clean.");
@@ -441,6 +445,7 @@ void justEqEditor::showPage (Page pg)
     tiltMenu->setVisible (pg == Page::Output);
     rangeMenu->setVisible (pg == Page::Output);
     characterMenu->setVisible (pg == Page::Output);
+    resolutionMenu->setVisible (pg == Page::Output && lastTel.params.phaseMode == PhaseMode::LinearPhase);
     invertToggle.setVisible (pg == Page::Output);
     for (auto* k : { kInputGain.get(), kOutputGain.get(), kGainScale.get(), kTame.get() })
         k->setVisible (pg == Page::Output);
@@ -678,6 +683,8 @@ void justEqEditor::resized()
     else
     {
         left (*phaseMenu, phaseMenu->idealWidth());
+        if (resolutionMenu->isVisible())
+            left (*resolutionMenu, resolutionMenu->idealWidth());
         left (*listenMenu, listenMenu->idealWidth());
         left (*tiltMenu, tiltMenu->idealWidth());
         left (*rangeMenu, rangeMenu->idealWidth());
@@ -750,7 +757,8 @@ void justEqEditor::timerCallback()
                                       || lastTel.params.bands[(std::size_t) selectedBand].shape == BandShape::HighCut));
 
     if (learnButton.getButtonText() != learnButtonText() || presetButton.getButtonText() != proc.presetName()
-        || chipsOutOfSync || shapeCutChanged)
+        || chipsOutOfSync || shapeCutChanged
+        || (page == Page::Output && resolutionMenu->isVisible() != (lastTel.params.phaseMode == PhaseMode::LinearPhase)))
     {
         refreshControls();
     }

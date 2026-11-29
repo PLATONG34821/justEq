@@ -183,8 +183,36 @@ void designSection (bool matched, BandShape shape, double freqHz, double gainDb,
     else         designSvfSection (shape, freqHz, gainDb, q, rate, g, k, m0, m1, m2);
 }
 
-double onePoleMagSq (double fcHz, double fHz, double rate, bool highPass, bool analog = false) noexcept
+// First-order low/high-pass as y = b0 x + b1 x[n-1] + p y[n-1]. Bilinear (matched = false) or, for Zero
+// Latency, Vicanek's matched one-pole: impulse-invariant pole, numerator matching the analog magnitude at DC
+// and Nyquist, so 6 and 18 dB/oct cuts keep their analog shape near Nyquist too.
+void onePoleCoeffs (double fcHz, double rate, bool highPass, bool matched, double& b0, double& b1, double& p) noexcept
 {
+    const double fc = clampd (fcHz, 10.0, 0.48 * rate);
+    if (matched)
+    {
+        p = std::exp (-2.0 * std::numbers::pi * fc / rate);
+        const double r = 0.5 * rate / fc;
+        const double hn = highPass ? r / std::sqrt (1.0 + r * r) : 1.0 / std::sqrt (1.0 + r * r);
+        if (highPass) { b0 = 0.5 * (1.0 + p) * hn; b1 = -b0; }
+        else          { b0 = 0.5 * ((1.0 - p) + (1.0 + p) * hn); b1 = 0.5 * ((1.0 - p) - (1.0 + p) * hn); }
+        return;
+    }
+    const double w = std::tan (std::numbers::pi * fc / rate);
+    p = (1.0 - w) / (1.0 + w);
+    if (highPass) { b0 = 1.0 / (1.0 + w); b1 = -b0; }
+    else          { b0 = b1 = w / (1.0 + w); }
+}
+
+double onePoleMagSq (double fcHz, double fHz, double rate, bool highPass, bool analog = false, bool matched = false) noexcept
+{
+    if (! analog)
+    {
+        double b0, b1, p;
+        onePoleCoeffs (fcHz, rate, highPass, matched, b0, b1, p);
+        const double c = std::cos (2.0 * std::numbers::pi * clampd (fHz, 1.0, 0.5 * rate) / rate);
+        return (b0 * b0 + b1 * b1 + 2.0 * b0 * b1 * c) / std::max (1.0e-30, 1.0 + p * p - 2.0 * p * c);
+    }
     const double g = analog ? clampd (fcHz, 10.0, 0.48 * rate) : std::tan (std::numbers::pi * clampd (fcHz, 10.0, 0.48 * rate) / rate);
     const double w = analog ? clampd (fHz, 1.0, 0.5 * rate) : std::tan (std::numbers::pi * clampd (fHz, 1.0, 0.495 * rate) / rate);
     const double r = w / std::max (1.0e-12, g);
@@ -225,11 +253,9 @@ double EqEngine::characterResidual (double x, double& x1) const noexcept
     return y;
 }
 
-void EqEngine::OnePoleD::set (double freqHz, double rate, bool hp) noexcept
+void EqEngine::OnePoleD::set (double freqHz, double rate, bool hp, bool matched) noexcept
 {
-    const double w = std::tan (std::numbers::pi * clampd (freqHz, 10.0, 0.48 * rate) / rate);
-    g = w / (1.0 + w);
-    highPass = hp;
+    onePoleCoeffs (freqHz, rate, hp, matched, b0, b1, p);
 }
 
 void EqEngine::BandState::reset()
@@ -265,9 +291,10 @@ void EqEngine::prepare (double sampleRate, bool allowLinearPhase)
         fir.designNow (target);
         firRequested = target;
         firDirty = false;
-        maxLatency = std::max (maxLatency, fir.latency());
+        const int firMax = LinearPhaseFir::latencyFor (sr, 2);
+        maxLatency = std::max (maxLatency, firMax);
         int len = 1;
-        while (len < fir.latency() + 1) len <<= 1;
+        while (len < firMax + 1) len <<= 1;
         firDelay.assign ((std::size_t) len * 4, 0.0);
         firDelayMask = len - 1;
     }
@@ -285,7 +312,7 @@ void EqEngine::prepare (double sampleRate, bool allowLinearPhase)
 
 bool EqEngine::firChanged (const EqParams& a, const EqParams& b)
 {
-    if (a.gainScale != b.gainScale || a.invert != b.invert)
+    if (a.gainScale != b.gainScale || a.invert != b.invert || a.linearRes != b.linearRes)
         return true;
     for (std::size_t i = 0; i < kMaxBands; ++i)
     {
@@ -367,6 +394,7 @@ void EqEngine::setParams (const EqParams& p, bool snap)
     target.outputGainDb = (float) clampd (p.outputGainDb, -24.0, 24.0);
     target.gainScale    = (float) clampd (p.gainScale, 0.0, 2.0);
     target.tameDb       = (float) clampd (p.tameDb, 0.0, 12.0);
+    target.linearRes    = std::clamp (p.linearRes, 0, 2);
     target.soloBand     = (p.soloBand >= 0 && p.soloBand < kMaxBands) ? p.soloBand : -1;
 
     for (auto& b : target.bands)
@@ -416,6 +444,13 @@ void EqEngine::setParams (const EqParams& p, bool snap)
     }
 
     // Linear Phase: hand changed static curves to the background designer (lock-free, coalesced)
+    if (target.phaseMode == PhaseMode::LinearPhase && firAvailable && target.linearRes != firRequested.linearRes)
+    {
+        fir.setResolution (target.linearRes); // new length = new latency: start the delay lines clean
+        std::fill (dryDelayL.begin(), dryDelayL.end(), 0.0);
+        std::fill (dryDelayR.begin(), dryDelayR.end(), 0.0);
+        std::fill (firDelay.begin(), firDelay.end(), 0.0);
+    }
     if (target.phaseMode == PhaseMode::LinearPhase && (firDirty || firChanged (target, firRequested)))
     {
         firDirty = ! fir.request (target);
@@ -433,7 +468,7 @@ int EqEngine::latencySamples() const
 int EqEngine::latencyFor (const EqParams& p, double sampleRate)
 {
     const double rate = std::max (8000.0, sampleRate);
-    const int base = p.phaseMode == PhaseMode::LinearPhase ? LinearPhaseFir::latencyFor (rate)
+    const int base = p.phaseMode == PhaseMode::LinearPhase ? LinearPhaseFir::latencyFor (rate, p.linearRes)
                    : (p.phaseMode == PhaseMode::NaturalPhase ? HalfbandStage2x::kLatencySamples : 0);
     return base + (SpectralDynamics::isUsed (p) ? SpectralDynamics::latencyFor (rate) : 0);
 }
@@ -510,8 +545,8 @@ void EqEngine::updateBandFilter (BandState& bs, const BandParams& bp, double eff
         bs.numSvf = order / 2;
         if (bs.useOnePole)
         {
-            bs.poleL.set (bs.sFreq, rate, isHp);
-            bs.poleR.set (bs.sFreq, rate, isHp);
+            bs.poleL.set (bs.sFreq, rate, isHp, matched);
+            bs.poleR.set (bs.sFreq, rate, isHp, matched);
         }
         // User Q scales the sharpest section slightly (0.7071 = pure Butterworth default at Q=0.71).
         const double qScale = clampd (bs.sQ / 0.70710678, 0.4, 8.0);
@@ -932,7 +967,10 @@ BlockMeters EqEngine::process (float* left, float* right, std::size_t numSamples
             ? spectral.takePeakReductionDb (b)
             : (float) peakDyn[(std::size_t) b];
     if (spectralWasUsed)
+    {
         meters.tameDb = spectral.takePeakReductionDb (SpectralDynamics::kTameBand);
+        spectral.takeDisplay (meters.spectralDb);
+    }
     return meters;
 }
 
@@ -967,7 +1005,7 @@ float EqEngine::bandResponseDb (const BandParams& b, float dynOffsetDb, float ga
         const bool hasPole = (order % 2 == 1);
         const int nSvf = order / 2;
         if (hasPole)
-            magSq *= onePoleMagSq (b.freqHz, freqHz, rate, isHp, analog);
+            magSq *= onePoleMagSq (b.freqHz, freqHz, rate, isHp, analog, matched);
         const double qScale = clampd ((double) b.q / 0.70710678, 0.4, 8.0);
         for (int s = 0; s < nSvf; ++s)
         {

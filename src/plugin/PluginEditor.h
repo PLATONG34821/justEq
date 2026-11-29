@@ -107,7 +107,7 @@ private:
     std::unique_ptr<justeq::ui::Knob> kIntensity;
 
     // Output page controls
-    std::unique_ptr<justeq::ui::ChoiceMenu> phaseMenu, listenMenu, tiltMenu, rangeMenu, characterMenu;
+    std::unique_ptr<justeq::ui::ChoiceMenu> phaseMenu, listenMenu, tiltMenu, rangeMenu, characterMenu, resolutionMenu;
     juce::ToggleButton invertToggle { "Invert" };
     std::unique_ptr<juce::ButtonParameterAttachment> invertAttachment;
     std::unique_ptr<justeq::ui::Knob> kInputGain, kOutputGain, kGainScale, kTame;

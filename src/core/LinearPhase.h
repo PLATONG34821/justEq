@@ -32,8 +32,13 @@ public:
     LinearPhaseFir (const LinearPhaseFir&) = delete;
     LinearPhaseFir& operator= (const LinearPhaseFir&) = delete;
 
-    static int tapsFor (double sampleRate);
-    static int latencyFor (double sampleRate) { return tapsFor (sampleRate) / 2 + kBlock; }
+    /** FIR length for `resolution` 0 = Low, 1 = Medium (default), 2 = High: at 44.1 / 48 kHz 8192, 16384 and
+        32768 taps (~96, ~181 and ~352 ms latency); doubled at 88.2 / 96 kHz and again above. */
+    static int tapsFor (double sampleRate, int resolution = 1);
+    static int latencyFor (double sampleRate, int resolution = 1) { return tapsFor (sampleRate, resolution) / 2 + kBlock; }
+
+    /** Real-time safe: switch resolution (and so latency). Output is silent until the new filter is designed. */
+    void setResolution (int resolution) noexcept;
 
     /** Non-real-time: allocate for `sampleRate` and start the design thread. */
     void prepare (double sampleRate);
@@ -55,6 +60,7 @@ private:
     struct Slot
     {
         bool cross = false; // LR / RL terms present (any Mid / Side band)
+        int taps = 0;       // length this slot was designed for
         std::vector<std::complex<double>> h[4]; // [filter][partition * (kBlock + 1) + bin]: LL, LR, RL, RR
     };
 
@@ -65,9 +71,9 @@ private:
     void stopWorker();
 
     double sr = 48000.0;
-    int taps = 0, parts = 0;
-    Fft blockFft;  // 2 * kBlock
-    Fft designFft; // taps
+    int taps = 0, parts = 0, maxParts = 0, resolution = 1;
+    Fft blockFft;                  // 2 * kBlock
+    std::array<Fft, 3> designFfts; // one per resolution
 
     // Streaming state (audio thread)
     std::array<std::vector<double>, 2> inPrev, inCur, outCur, outFade;

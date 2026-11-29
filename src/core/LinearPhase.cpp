@@ -38,10 +38,22 @@ LinearPhaseFir::~LinearPhaseFir()
     stopWorker();
 }
 
-int LinearPhaseFir::tapsFor (double sampleRate)
+int LinearPhaseFir::tapsFor (double sampleRate, int res)
 {
-    // ~340 ms of filter at every rate: 2.9 Hz bins at 44.1 / 48 kHz, enough for steep low cuts.
-    return sampleRate <= 50000.0 ? 16384 : (sampleRate <= 100000.0 ? 32768 : 65536);
+    // Medium: ~340 ms of filter at every rate, 2.9 Hz bins at 44.1 / 48 kHz, enough for steep low cuts.
+    const int medium = sampleRate <= 50000.0 ? 16384 : (sampleRate <= 100000.0 ? 32768 : 65536);
+    return res <= 0 ? medium / 2 : (res >= 2 ? medium * 2 : medium);
+}
+
+void LinearPhaseFir::setResolution (int res) noexcept
+{
+    res = std::clamp (res, 0, 2);
+    if (res == resolution || taps == 0)
+        return;
+    resolution = res;
+    taps = tapsFor (sr, res);
+    parts = taps / kBlock;
+    reset();
 }
 
 void LinearPhaseFir::stopWorker()
@@ -62,10 +74,13 @@ void LinearPhaseFir::prepare (double sampleRate)
 {
     stopWorker();
     sr = std::max (8000.0, sampleRate);
-    taps = tapsFor (sr);
+    resolution = 1;
+    taps = tapsFor (sr, resolution);
     parts = taps / kBlock;
+    maxParts = tapsFor (sr, 2) / kBlock;
     blockFft.init (log2Int (2 * kBlock));
-    designFft.init (log2Int (taps));
+    for (int r = 0; r < 3; ++r)
+        designFfts[(std::size_t) r].init (log2Int (tapsFor (sr, r)));
 
     const auto bins = (std::size_t) (kBlock + 1);
     for (int c = 0; c < 2; ++c)
@@ -74,14 +89,14 @@ void LinearPhaseFir::prepare (double sampleRate)
         inCur[(std::size_t) c].assign ((std::size_t) kBlock, 0.0);
         outCur[(std::size_t) c].assign ((std::size_t) kBlock, 0.0);
         outFade[(std::size_t) c].assign ((std::size_t) kBlock, 0.0);
-        fdl[(std::size_t) c].assign ((std::size_t) parts * bins, {});
+        fdl[(std::size_t) c].assign ((std::size_t) maxParts * bins, {});
     }
     scratch.assign ((std::size_t) (2 * kBlock), {});
     accA.assign (bins, {});
     accB.assign (bins, {});
     for (auto& s : slots)
         for (auto& h : s.h)
-            h.assign ((std::size_t) parts * bins, {});
+            h.assign ((std::size_t) maxParts * bins, {});
 
     pending = std::make_unique<EqParams>();
     active.store (0);
@@ -135,6 +150,7 @@ void LinearPhaseFir::designNow (const EqParams& p)
         *pending = p;
         v = requested.fetch_add (1) + 1;
     }
+    setResolution (p.linearRes);
     const int a = active.load();
     design (p, slots[(std::size_t) a]);
     slotVersion[(std::size_t) a] = v;
@@ -180,6 +196,9 @@ void LinearPhaseFir::workerLoop()
 
 void LinearPhaseFir::design (const EqParams& p, Slot& out)
 {
+    const int res = std::clamp (p.linearRes, 0, 2);
+    const int taps = tapsFor (sr, res), parts = taps / kBlock; // this design's length (may differ from the live one)
+    const auto& designFft = designFfts[(std::size_t) res];
     const int half = taps / 2;
     const auto nb = (std::size_t) (half + 1);
 
@@ -249,6 +268,7 @@ void LinearPhaseFir::design (const EqParams& p, Slot& out)
         }
     }
     out.cross = cross;
+    out.taps = taps;
 }
 
 void LinearPhaseFir::accumulate (const Slot& s, int filter, int input, std::complex<double>* acc) const noexcept
@@ -270,11 +290,26 @@ void LinearPhaseFir::processBlock() noexcept
     const auto bins = (std::size_t) (kBlock + 1);
     if (! fading.load (std::memory_order_relaxed) && ready.load (std::memory_order_acquire) >= 0)
     {
-        fadeFrom = active.load();
-        fading.store (true);
-        active.store (ready.load());
-        ready.store (-1);
-        fadeBlock = 0;
+        const int r = ready.load();
+        if (slots[(std::size_t) r].taps != taps)
+        {
+            ready.store (-1); // designed for a resolution that has since changed; a fresh request follows
+        }
+        else if (slots[(std::size_t) active.load()].taps != taps)
+        {
+            active.store (r); // nothing valid playing (resolution just changed): switch in hard, no fade
+            ready.store (-1);
+            installed.store (slotVersion[(std::size_t) r]);
+            wake.notify_one();
+        }
+        else
+        {
+            fadeFrom = active.load();
+            fading.store (true);
+            active.store (r);
+            ready.store (-1);
+            fadeBlock = 0;
+        }
     }
 
     for (int c = 0; c < 2; ++c)
@@ -304,8 +339,14 @@ void LinearPhaseFir::processBlock() noexcept
     };
 
     const bool isFading = fading.load (std::memory_order_relaxed);
+    const bool valid = slots[(std::size_t) active.load()].taps == taps;
     for (int c = 0; c < 2; ++c)
     {
+        if (! valid)
+        {
+            std::fill (outCur[(std::size_t) c].begin(), outCur[(std::size_t) c].end(), 0.0);
+            continue;
+        }
         render (slots[(std::size_t) active.load()], c, accA, outCur[(std::size_t) c]);
         if (isFading)
         {

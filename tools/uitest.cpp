@@ -164,6 +164,14 @@ int main (int argc, char** argv)
     pumpMs (50);
     check (proc->getLatencySamples() == justeq::LinearPhaseFir::latencyFor (48000.0),
            "Linear Phase reports " + juce::String (proc->getLatencySamples()) + "-sample PDC");
+    auto* resMenu = findMenu (*editor, "linear_res");
+    check (resMenu != nullptr && resMenu->isVisible(), "Resolution menu appears in Linear Phase");
+    resMenu->select (0);
+    pumpMs (60);
+    check (proc->getLatencySamples() == justeq::LinearPhaseFir::latencyFor (48000.0, 0),
+           "Low resolution reports " + juce::String (proc->getLatencySamples()) + "-sample PDC");
+    resMenu->select (1);
+    pumpMs (60);
     auto* characterMenu = findMenu (*editor, "character");
     check (characterMenu != nullptr && characterMenu->isVisible(), "Character menu visible on Output page");
     characterMenu->select (2);

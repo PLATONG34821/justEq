@@ -38,6 +38,11 @@ public:
 
     void process (double& l, double& r, double scL, double scR, bool hasExtSc) noexcept;
 
+    /** Live reduction for display: kDisplayPoints log-spaced frequencies 20 Hz .. 20 kHz, the deepest gain (dB,
+        <= 0) on any channel since the last call. */
+    static constexpr int kDisplayPoints = 64;
+    void takeDisplay (std::array<float, kDisplayPoints>& out) noexcept;
+
     /** Deepest reduction (dB, <= 0) applied by `band` (kTameBand = whole-track Tame) since the last call. */
     float takePeakReductionDb (int band) noexcept;
 
@@ -46,7 +51,8 @@ private:
     struct Band
     {
         bool on = false, extSc = false, autoThresh = true;
-        int channels = 3; // bit 0 = left, bit 1 = right
+        int detLane = 0;  // what it listens to: 0 = L/R linked (louder of the two), 1 = L, 2 = R, 3 = Mid, 4 = Side
+        int gainLane = -1; // what it turns down: -1 = L and R, 0 = L, 1 = R, 2 = Mid, 3 = Side
         float depthDb = 0.0f, threshDb = -30.0f;
         float freq = -1.0f, q = -1.0f;
         int shape = -1;
@@ -55,7 +61,8 @@ private:
     };
 
     void processFrame() noexcept;
-    void envelopeDb (const std::vector<double>& magDb, std::vector<double>& env) noexcept;
+    void envelopeDb (const double* magDb, double* env) noexcept;
+    static constexpr int kDetLanes = 5, kGainLanes = 4;
 
     double sr = 48000.0;
     int frame = 0, fftSize = 0, hop = 0, half = 0, bins = 0, ringSize = 0, ringMask = 0;
@@ -68,6 +75,9 @@ private:
     std::vector<int> envLo, envHi;
     std::array<Band, kBands> bands {};
     bool anyExtSc = false;
+    std::array<bool, kDetLanes> detUsed {};
+    std::array<float, kDisplayPoints> display {};
+    std::array<int, kDisplayPoints> displayBin {};
     long long n = 0;
     int sinceHop = 0;
     double attack = 0.0, release = 0.0, powerSmooth = 0.0, magNorm = 1.0;
