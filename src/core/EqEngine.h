@@ -155,6 +155,7 @@ struct EqParams
     bool bypass = false;
     bool invert = false;         // invert all gain-bearing bands
     float tameDb = 0.0f;         // [0, 12] dB whole-track Spectral resonance suppression (0 = off)
+    int linearRes = 1;           // Linear Phase resolution: 0 = Low, 1 = Medium, 2 = High
     int soloBand = -1;           // -1 = off, 0..kMaxBands-1 = audition band via bandpass
 };
 
@@ -165,6 +166,7 @@ struct BlockMeters
     float autoGainDb = 0.0f;
     std::array<float, kMaxBands> bandDynDb {}; // live signed dynamic gain offset per band (dB)
     float tameDb = 0.0f;                       // deepest whole-track Tame reduction this block (dB, <= 0)
+    std::array<float, SpectralDynamics::kDisplayPoints> spectralDb {}; // live Spectral / Tame reduction curve (dB)
 };
 
 /** Double-precision 12-band Dynamic EQ built on Cytomic TPT/ZDF State Variable Filters:
@@ -235,21 +237,20 @@ private:
         }
     };
 
+    /** First-order low/high-pass (transposed direct form II): bilinear, or magnitude-matched in Zero Latency. */
     struct OnePoleD
     {
         double s = 0.0;
-        double g = 0.0;
-        bool highPass = false;
+        double b0 = 1.0, b1 = 0.0, p = 0.0;
 
         void reset() { s = 0.0; }
-        void set (double freqHz, double rate, bool hp) noexcept;
+        void set (double freqHz, double rate, bool hp, bool matched) noexcept;
 
         double process (double x) noexcept
         {
-            const double v = (x - s) * g;
-            const double lp = v + s;
-            s = lp + v;
-            return highPass ? (x - lp) : lp;
+            const double y = b0 * x + s;
+            s = b1 * x + p * y;
+            return y;
         }
     };
 

@@ -15,7 +15,7 @@ juce::String justEqProcessor::bandParamId (int bandIdx, const char* suffix)
 juce::AudioProcessorValueTreeState::ParameterLayout justEqProcessor::createParameterLayout()
 {
     std::vector<std::unique_ptr<juce::RangedAudioParameter>> params;
-    params.reserve (justeq::kMaxBands * 13 + 14);
+    params.reserve (justeq::kMaxBands * 13 + 15);
 
     const juce::StringArray shapes {
         "Bell", "Low Shelf", "High Shelf", "Low Cut", "High Cut", "Notch", "Band Pass", "Tilt Shelf", "All Pass"
@@ -103,6 +103,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout justEqProcessor::createParam
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { "phase_mode", 1 }, "Phase Mode",
         juce::StringArray { "Zero Latency", "Natural Phase", "Linear Phase" }, 0));
+
+    params.push_back (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "linear_res", 1 }, "Linear Phase Resolution",
+        juce::StringArray { "Low", "Medium", "High" }, 1));
 
     params.push_back (std::make_unique<juce::AudioParameterBool> (
         juce::ParameterID { "auto_gain", 1 }, "Auto Gain", false));
@@ -192,6 +196,7 @@ justEqProcessor::justEqProcessor()
     pInvert       = apvts.getRawParameterValue ("invert");
     pCharacter    = apvts.getRawParameterValue ("character");
     pTame         = apvts.getRawParameterValue ("tame");
+    pLinearRes    = apvts.getRawParameterValue ("linear_res");
     pProfile      = apvts.getRawParameterValue ("profile");
     pIntensity    = apvts.getRawParameterValue ("intensity");
     pAnalyzerTilt = apvts.getRawParameterValue ("analyzer_tilt");
@@ -200,6 +205,7 @@ justEqProcessor::justEqProcessor()
     apvts.addParameterListener ("intensity", this);
     apvts.addParameterListener ("phase_mode", this);
     apvts.addParameterListener ("tame", this);
+    apvts.addParameterListener ("linear_res", this);
     for (int i = 0; i < justeq::kMaxBands; ++i)
         for (const char* suffix : { "active", "shape", "dyn_spectral" }) // these decide whether the Spectral stage (and its latency) is in use
             apvts.addParameterListener (bandParamId (i, suffix), this);
@@ -224,6 +230,7 @@ justEqProcessor::~justEqProcessor()
     apvts.removeParameterListener ("intensity", this);
     apvts.removeParameterListener ("phase_mode", this);
     apvts.removeParameterListener ("tame", this);
+    apvts.removeParameterListener ("linear_res", this);
     for (int i = 0; i < justeq::kMaxBands; ++i)
         for (const char* suffix : { "active", "shape", "dyn_spectral" })
             apvts.removeParameterListener (bandParamId (i, suffix), this);
@@ -299,6 +306,7 @@ justeq::EqParams justEqProcessor::readParams() const
     p.bypass       = pBypass->load (std::memory_order_relaxed) > 0.5f;
     p.invert       = pInvert->load (std::memory_order_relaxed) > 0.5f;
     p.tameDb       = pTame->load (std::memory_order_relaxed);
+    p.linearRes    = std::clamp ((int) std::round (pLinearRes->load (std::memory_order_relaxed)), 0, 2);
     p.character    = (justeq::Character) std::clamp ((int) std::round (pCharacter->load (std::memory_order_relaxed)), 0, 2);
     p.soloBand     = soloBandIndex.load (std::memory_order_relaxed);
     return p;
@@ -396,6 +404,12 @@ void justEqProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
     {
         const float prevTame = meterTameDb.load (std::memory_order_relaxed);
         meterTameDb.store (m.tameDb <= prevTame ? m.tameDb : prevTame * decay + m.tameDb * (1.0f - decay), std::memory_order_relaxed);
+        for (std::size_t i = 0; i < m.spectralDb.size(); ++i)
+        {
+            const float prev = meterSpectralDb[i].load (std::memory_order_relaxed);
+            meterSpectralDb[i].store (m.spectralDb[i] <= prev ? m.spectralDb[i] : prev * decay + m.spectralDb[i] * (1.0f - decay),
+                                      std::memory_order_relaxed);
+        }
     }
     for (int i = 0; i < justeq::kMaxBands; ++i)
     {
@@ -654,7 +668,7 @@ void justEqProcessor::applyBandsToHost (const std::array<justeq::BandParams, jus
 
 void justEqProcessor::parameterChanged (const juce::String& parameterID, float)
 {
-    if (parameterID == "phase_mode" || parameterID == "tame" || parameterID.endsWith ("_dyn_spectral")
+    if (parameterID == "phase_mode" || parameterID == "tame" || parameterID == "linear_res" || parameterID.endsWith ("_dyn_spectral")
         || parameterID.endsWith ("_active") || parameterID.endsWith ("_shape"))
     {
         updateLatency (false);
@@ -997,6 +1011,8 @@ justEqProcessor::Telemetry justEqProcessor::getTelemetry() const
     t.outputPeakDb          = meterOutPeakDb.load (std::memory_order_relaxed);
     t.autoGainDb            = meterAutoGainDb.load (std::memory_order_relaxed);
     t.tameDb                = meterTameDb.load (std::memory_order_relaxed);
+    for (std::size_t i = 0; i < t.spectralDb.size(); ++i)
+        t.spectralDb[i] = meterSpectralDb[i].load (std::memory_order_relaxed);
     t.inputLufs             = meterInLufs.load (std::memory_order_relaxed);
     t.crestDb               = meterCrestDb.load (std::memory_order_relaxed);
     t.subRatio              = meterSubRatio.load (std::memory_order_relaxed);

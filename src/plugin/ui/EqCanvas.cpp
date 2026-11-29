@@ -396,10 +396,24 @@ void EqCanvas::paint (juce::Graphics& g)
         // 3. Selected band translucent fill + Combined static & dynamic EQ curves
         const float yZero = yFromDb (0.0f);
         const std::array<float, justeq::kMaxBands> zeroDyn {};
-        bool anyLiveDyn = false;
+        // Spectral bands (and Tame) act per frequency, so the live curve uses the engine's measured reduction
+        // curve for them instead of a band-shaped dip.
+        auto curveDyn = tel.bandDynDb;
+        for (int b = 0; b < justeq::kMaxBands; ++b)
+            if (tel.params.bands[(std::size_t) b].dynSpectral)
+                curveDyn[(std::size_t) b] = 0.0f;
+        const bool spectralLive = std::any_of (tel.spectralDb.begin(), tel.spectralDb.end(), [] (float v) { return v < -0.08f; });
+        auto spectralAt = [&] (double hz) {
+            constexpr int pts = justeq::SpectralDynamics::kDisplayPoints;
+            const double pos = std::clamp (std::log (hz / 20.0) / std::log (1000.0) * (pts - 1), 0.0, (double) pts - 1.001);
+            const int i0 = (int) pos;
+            const double t = pos - i0;
+            return (float) ((1.0 - t) * tel.spectralDb[(std::size_t) i0] + t * tel.spectralDb[(std::size_t) i0 + 1]);
+        };
+        bool anyLiveDyn = spectralLive;
         for (int b = 0; b < justeq::kMaxBands; ++b)
             if (tel.params.bands[(std::size_t) b].active && ! tel.params.bands[(std::size_t) b].bypass
-                && std::fabs (tel.bandDynDb[(std::size_t) b]) > 0.08f)
+                && std::fabs (curveDyn[(std::size_t) b]) > 0.08f)
                 anyLiveDyn = true;
 
         if (selectedBand >= 0 && selectedBand < justeq::kMaxBands
@@ -412,7 +426,7 @@ void EqCanvas::paint (juce::Graphics& g)
             for (int i = 0; i <= cols; ++i)
             {
                 const float x = colX[(std::size_t) i];
-                const float resp = justeq::EqEngine::bandResponseDb (sb, tel.bandDynDb[(std::size_t) selectedBand],
+                const float resp = justeq::EqEngine::bandResponseDb (sb, curveDyn[(std::size_t) selectedBand],
                                                                      tel.params.gainScale, tel.params.invert,
                                                                      hzFromX (x), sr, tel.params.phaseMode);
                 const float y = yFromDb (resp);
@@ -436,7 +450,9 @@ void EqCanvas::paint (juce::Graphics& g)
             const float x = colX[(std::size_t) i];
             const double hz = hzFromX (x);
             const float stDb = justeq::EqEngine::totalResponseDb (tel.params, zeroDyn, hz, sr);
-            const float dyDb = anyLiveDyn ? justeq::EqEngine::totalResponseDb (tel.params, tel.bandDynDb, hz, sr) : stDb;
+            const float dyDb = anyLiveDyn ? justeq::EqEngine::totalResponseDb (tel.params, curveDyn, hz, sr)
+                                              + (spectralLive ? spectralAt (hz) : 0.0f)
+                                          : stDb;
             statY[(std::size_t) i] = yFromDb (stDb);
             liveY[(std::size_t) i] = yFromDb (dyDb);
             if (i == 0)

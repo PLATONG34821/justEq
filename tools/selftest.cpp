@@ -205,6 +205,23 @@ int main()
             check (maxErr < 1.6 && maxDrawErr < 0.05,
                    "Zero Latency matched bells @ 44.1 kHz: max error vs analog " + std::to_string (maxErr)
                        + " dB (20 Hz-20 kHz), processed vs drawn " + std::to_string (maxDrawErr) + " dB");
+
+            // 6 and 18 dB/oct cuts: the first-order section is matched too, so High Cut keeps its analog slope
+            double cutErr = 0.0;
+            for (int slope : { 0, 2 })
+                for (double fc : { 8000.0, 14000.0 })
+                {
+                    BandParams hc {};
+                    hc.active = true; hc.shape = BandShape::HighCut; hc.freqHz = (float) fc; hc.q = 0.71f; hc.slopeIdx = slope;
+                    for (double f = 1000.0; f <= 20000.0; f *= 1.05)
+                        cutErr = std::max (cutErr, std::fabs ((double) EqEngine::bandResponseDb (hc, 0.0f, 1.0f, false, f, 44100.0, PhaseMode::ZeroLatency)
+                                                              - EqEngine::bandResponseDb (hc, 0.0f, 1.0f, false, f, 44100.0, PhaseMode::LinearPhase)));
+                    EqParams ep {}; ep.bands[0] = hc;
+                    cutErr = std::max (cutErr, std::fabs (measureSineGainDb (ep, 18000.0, 44100.0)
+                                                          - EqEngine::bandResponseDb (hc, 0.0f, 1.0f, false, 18000.0, 44100.0, PhaseMode::ZeroLatency)));
+                }
+            check (cutErr < 2.0, "Zero Latency 6 / 18 dB/oct High Cuts at 8 / 14 kHz stay within " + std::to_string (cutErr)
+                                     + " dB of analog up to 20 kHz @ 44.1 kHz");
         }
     }
 
@@ -339,6 +356,47 @@ int main()
             };
             const double quiet = level (-36.0f), loud = level (-6.0f);
             check (std::fabs (quiet) < 0.2 && loud < -5.5, "Linear Phase dynamic band: quiet " + std::to_string (quiet) + " dB, loud " + std::to_string (loud) + " dB");
+        }
+
+        // Resolution: Low / Medium / High change the FIR length (and latency) and stay exact at the bell
+        {
+            bool ok = true;
+            std::string msg;
+            for (int res : { 0, 2 })
+            {
+                EqParams rp = lp;
+                rp.linearRes = res;
+                const std::size_t n = (std::size_t) (sr * 1.5);
+                std::vector<float> a (n), b (n);
+                for (std::size_t i = 0; i < n; ++i) a[i] = b[i] = 0.25f * (float) std::sin (2.0 * std::numbers::pi * 1000.0 * (double) i / sr);
+                const double inDb = rmsDb (a, n / 2, n);
+                const int rl = runLinear (rp, sr, a, b);
+                const double g = rmsDb (a, n / 2, n) - inDb;
+                ok = ok && rl == LinearPhaseFir::latencyFor (sr, res) && std::fabs (g - 6.0) < 0.05;
+                msg += (res == 0 ? "Low " : ", High ") + std::to_string (rl) + " smp (" + std::to_string (g) + " dB)";
+            }
+            check (ok && LinearPhaseFir::latencyFor (sr, 0) == 4608 && LinearPhaseFir::latencyFor (sr, 2) == 16896,
+                   "Linear Phase resolution: " + msg);
+
+            // Switching resolution while playing: brief silence, then the new length at the right gain
+            EqEngine eq; eq.prepare (sr); eq.setParams (lp, true); eq.finishLinearPhaseDesign();
+            const std::size_t n = (std::size_t) (sr * 2.0);
+            std::vector<float> a (n), b (n);
+            for (std::size_t i = 0; i < n; ++i) a[i] = b[i] = 0.25f * (float) std::sin (2.0 * std::numbers::pi * 1000.0 * (double) i / sr);
+            const double inDb = rmsDb (a, n - 20000, n);
+            EqParams low = lp;
+            low.linearRes = 0;
+            bool finite = true;
+            for (std::size_t pos = 0; pos < n; pos += 512)
+            {
+                if (pos == 24576) eq.setParams (low);
+                eq.process (a.data() + pos, b.data() + pos, std::min<std::size_t> (512, n - pos));
+                std::this_thread::sleep_for (std::chrono::microseconds (500));
+            }
+            for (float v : a) finite = finite && std::isfinite (v);
+            const double endG = rmsDb (a, n - 20000, n) - inDb;
+            check (finite && eq.latencySamples() == 4608 && std::fabs (endG - 6.0) < 0.1,
+                   "Live switch Medium -> Low: " + std::to_string (eq.latencySamples()) + " smp, settles at " + std::to_string (endG) + " dB");
         }
 
         // Live edits are designed in the background and crossfaded: a +9 -> -9 dB jump on a 100 Hz sine never clicks
@@ -489,6 +547,39 @@ int main()
         check (at1k < -3.0 && std::fabs (at2k) < 1.0,
                "Spectral Ext-SC unmasking ducks this track at the sidechain's 1 kHz (" + std::to_string (at1k) + " dB), not at 2 kHz ("
                    + std::to_string (at2k) + " dB)");
+        // Placement: a whistle only in the Side channel is caught by a Side band, ignored by a Mid band,
+        // and the Mid content (the noise) is left alone either way
+        {
+            std::vector<float> sl (n), sr2 (n);
+            for (std::size_t i = 0; i < n; ++i)
+            {
+                const float tone = 0.2f * (float) std::sin (2.0 * std::numbers::pi * 3150.0 * (double) i / sr);
+                sl[i] = noise[i] + tone;
+                sr2[i] = noise[i] - tone;
+            }
+            auto sideOf = [&] (BandStereo st, double& sideDrop, double& midDrop) {
+                EqParams pp {};
+                pp.bands[0] = { true, false, BandShape::Bell, 3000.0f, 0.0f, 1.0f, 1, st, -12.0f, -20.0f, true, false, true };
+                auto a = sl, b = sr2;
+                const int lt = render (pp, a, b);
+                std::vector<float> sIn (n), sOut (n), mIn (n), mOut (n);
+                for (std::size_t i = 0; i + (std::size_t) lt < n; ++i)
+                {
+                    sIn[i] = 0.5f * (sl[i] - sr2[i]); mIn[i] = 0.5f * (sl[i] + sr2[i]);
+                    sOut[i] = 0.5f * (a[i + (std::size_t) lt] - b[i + (std::size_t) lt]); mOut[i] = 0.5f * (a[i + (std::size_t) lt] + b[i + (std::size_t) lt]);
+                }
+                const auto si = analyzeSpectrum (sIn.data() + skip, nullptr, n - skip - 8192, sr), so = analyzeSpectrum (sOut.data() + skip, nullptr, n - skip - 8192, sr);
+                const auto mi = analyzeSpectrum (mIn.data() + skip, nullptr, n - skip - 8192, sr), mo = analyzeSpectrum (mOut.data() + skip, nullptr, n - skip - 8192, sr);
+                sideDrop = so.bandAbsDb[22] - si.bandAbsDb[22];
+                midDrop = mo.bandAbsDb[22] - mi.bandAbsDb[22];
+            };
+            double sideS, sideM, midS, midM;
+            sideOf (BandStereo::Side, sideS, sideM);
+            sideOf (BandStereo::Mid, midS, midM);
+            check (sideS < -6.0 && std::fabs (sideM) < 0.5 && std::fabs (midS) < 0.5 && std::fabs (midM) < 1.0,
+                   "Spectral placement: Side band cuts a Side-only whistle " + std::to_string (sideS) + " dB (Mid "
+                       + std::to_string (sideM) + " dB); a Mid band leaves it (" + std::to_string (midS) + " dB)");
+        }
     }
 
     std::printf ("3c. Whole-track Tame\n");
