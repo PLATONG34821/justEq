@@ -1,6 +1,8 @@
 #pragma once
 
+#include "LinearPhase.h"
 #include "Oversampler.h"
+#include "SpectralDynamics.h"
 
 #include <array>
 #include <cstddef>
@@ -87,13 +89,27 @@ inline const char* stereoShort (BandStereo s)
 
 enum class PhaseMode : int
 {
-    ZeroLatency = 0,
-    NaturalPhase = 1
+    ZeroLatency = 0,  // magnitude-matched (cramp-free) SVFs, 0 samples
+    NaturalPhase = 1, // SVFs at 2x through linear-phase halfband oversampling, 23 samples
+    LinearPhase = 2   // static curve as a linear-phase FIR (dynamics stay on zero-latency SVFs), ~180 ms
 };
 
 inline const char* phaseModeName (PhaseMode m)
 {
-    return m == PhaseMode::NaturalPhase ? "Natural Phase" : "Zero Latency";
+    return m == PhaseMode::LinearPhase ? "Linear Phase" : (m == PhaseMode::NaturalPhase ? "Natural Phase" : "Zero Latency");
+}
+
+/** Analog Character: gentle saturation of each gain band's own boost/cut signal (0 dB bands stay clean). */
+enum class Character : int
+{
+    Clean = 0,
+    Subtle = 1, // odd harmonics, low drive
+    Warm = 2    // asymmetric drive: adds even harmonics too
+};
+
+inline const char* characterName (Character c)
+{
+    return c == Character::Warm ? "Warm" : (c == Character::Subtle ? "Subtle" : "Clean");
 }
 
 enum class ListenMode : int
@@ -117,6 +133,7 @@ struct BandParams
     float dynThreshDb = -20.0f;  // [-60, 0] dBFS
     bool dynAuto = true;         // auto threshold tracks slow band RMS
     bool dynExtSc = false;       // drive dynamic detector from external sidechain bus
+    bool dynSpectral = false;    // Spectral mode: suppress only the peaks inside the band (STFT), not the whole band
 };
 
 inline int slopeDbPerOct (int slopeIdx)
@@ -132,10 +149,12 @@ struct EqParams
     float outputGainDb = 0.0f;   // [-24, 24] dB
     float gainScale = 1.0f;      // [0, 2] scales all static + dynamic band gains
     PhaseMode phaseMode = PhaseMode::ZeroLatency;
+    Character character = Character::Clean;
     bool autoGain = false;       // closed-loop BS.1770-4 LUFS loudness compensation
     ListenMode listen = ListenMode::Output;
     bool bypass = false;
     bool invert = false;         // invert all gain-bearing bands
+    float tameDb = 0.0f;         // [0, 12] dB whole-track Spectral resonance suppression (0 = off)
     int soloBand = -1;           // -1 = off, 0..kMaxBands-1 = audition band via bandpass
 };
 
@@ -145,6 +164,7 @@ struct BlockMeters
     float outputPeakDb = -100.0f;
     float autoGainDb = 0.0f;
     std::array<float, kMaxBands> bandDynDb {}; // live signed dynamic gain offset per band (dB)
+    float tameDb = 0.0f;                       // deepest whole-track Tame reduction this block (dB, <= 0)
 };
 
 /** Double-precision 12-band Dynamic EQ built on Cytomic TPT/ZDF State Variable Filters:
@@ -158,14 +178,21 @@ class EqEngine
 public:
     static constexpr int kMaxSections = 4; // up to 48 dB/oct Butterworth (4 x 2nd-order SVF)
 
-    void prepare (double sampleRate);
+    /** `allowLinearPhase = false` skips the FIR convolver and its design thread (offline helpers that never
+        use Linear Phase); Linear Phase then falls back to Zero Latency. */
+    void prepare (double sampleRate, bool allowLinearPhase = true);
     void reset();
 
     void setParams (const EqParams& params, bool snap = false);
     const EqParams& targetParams() const { return target; }
 
-    /** Exact integer sample latency (0 in Zero Latency, 23 in Natural Phase). */
+    /** Exact integer sample latency (0 in Zero Latency, 23 in Natural Phase, FIR delay in Linear Phase). */
     int latencySamples() const;
+    static int latencyFor (const EqParams& p, double sampleRate);
+
+    /** Offline rendering / tests: install the Linear Phase filter for the current parameters right away
+        instead of waiting for the background designer and crossfade. Not real-time safe. */
+    void finishLinearPhaseDesign();
 
     /** Process stereo (or mono when right == nullptr) audio in-place, with optional external sidechain. */
     BlockMeters process (float* left, float* right, std::size_t numSamples,
@@ -185,8 +212,9 @@ private:
         double ic1 = 0.0, ic2 = 0.0;
         double a1 = 0.0, a2 = 0.0, a3 = 0.0;
         double m0 = 1.0, m1 = 0.0, m2 = 0.0;
+        double v1 = 0.0, v2 = 0.0; // last bandpass / lowpass states (quadrature pair at the centre frequency)
 
-        void reset() { ic1 = ic2 = 0.0; }
+        void reset() { ic1 = ic2 = v1 = v2 = 0.0; }
 
         void setCoeffs (double g, double k, double c0, double c1, double c2) noexcept
         {
@@ -199,8 +227,8 @@ private:
         double process (double v0) noexcept
         {
             const double v3 = v0 - ic2;
-            const double v1 = a1 * ic1 + a2 * v3;
-            const double v2 = ic2 + a2 * ic1 + a3 * v3;
+            v1 = a1 * ic1 + a2 * v3;
+            v2 = ic2 + a2 * ic1 + a3 * v3;
             ic1 = 2.0 * v1 - ic1;
             ic2 = 2.0 * v2 - ic2;
             return m0 * v0 + m1 * v1 + m2 * v2;
@@ -262,6 +290,12 @@ private:
         double dynGainDb = 0.0;
         double attCoeff = 0.99;
         double relCoeff = 0.999;
+        // Quadrature envelope: blend weight (1 at bass, 0 above ~400 Hz) and the scale/tap of the 90-degree partner
+        double quadW = 0.0;
+        double quadScale = 1.0;
+        bool quadFromV2 = true;
+
+        double satX1[2] {}; // Analog Character ADAA history (previous band difference sample per channel)
 
         // Cached design params to avoid redundant trig when static
         double cachedFreq = -1.0;
@@ -270,6 +304,7 @@ private:
         double cachedRate = -1.0;
         BandShape cachedShape = BandShape::Bell;
         int cachedSlope = -1;
+        int coeffHold = 0;
         bool wasActive = false;
 
         void reset();
@@ -277,8 +312,11 @@ private:
 
     void updateBandFilter (BandState& bs, const BandParams& bp, double effectiveGainDb, double rate);
     void processBandsAtRate (double& l, double& r, double scL, double scR, double rate,
-                             bool hasExtSc, double dynSmooth, double autoBaseAlpha);
+                             bool hasExtSc, double dynSmooth, double autoBaseAlpha, bool dynamicOnly = false);
+    static bool firChanged (const EqParams& a, const EqParams& b);
     void setupLufsFilters (double baseSr);
+    void setupCharacter (Character c);
+    double characterResidual (double x, double& x1) const noexcept;
 
     double sr = 48000.0;
     double paramSmoothCoeff = 0.99;
@@ -288,6 +326,10 @@ private:
     double sOutputGainDb = 0.0;
     double sGainScale = 1.0;
     double sBypassMix = 1.0;
+
+    // Analog Character waveshaper f(x) = (tanh(a(x+b)) - tanh(ab)) / (a(1 - tanh^2(ab))), unity slope at 0
+    Character lastCharacter = Character::Clean;
+    double satA = 1.0, satB = 0.0, satT0 = 0.0, satNorm = 1.0;
 
     std::array<BandState, kMaxBands> bands {};
 
@@ -301,8 +343,22 @@ private:
     HalfbandStage2x osMainL, osMainR, osScL, osScR;
     PhaseMode lastPhaseMode = PhaseMode::ZeroLatency;
 
-    // Delay alignment ring for unity bypass and Delta nulling in Natural Phase mode
-    std::array<double, 64> dryDelayL {}, dryDelayR {};
+    // Linear Phase: static curve FIR + delay lines that line the dynamic stage's sidechain and the
+    // Analog Character reference up with the FIR output
+    LinearPhaseFir fir;
+    bool firAvailable = false, firDirty = true;
+    EqParams firRequested {};
+    std::vector<double> firDelay; // interleaved inL, inR, scL, scR
+    int firDelayMask = 0, firDelayWrite = 0;
+    double firSatX1[2] {};
+
+    // Per-band Spectral dynamics stage (after the EQ, only in the path while a band uses it)
+    SpectralDynamics spectral;
+    bool spectralWasUsed = false;
+
+    // Delay alignment ring for unity bypass and Delta nulling in Natural / Linear Phase modes
+    std::vector<double> dryDelayL, dryDelayR;
+    int dryDelayMask = 63;
     int dryDelayWrite = 0;
 
     // Closed-loop BS.1770-4 Auto-Gain

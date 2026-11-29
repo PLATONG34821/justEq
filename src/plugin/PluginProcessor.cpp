@@ -15,7 +15,7 @@ juce::String justEqProcessor::bandParamId (int bandIdx, const char* suffix)
 juce::AudioProcessorValueTreeState::ParameterLayout justEqProcessor::createParameterLayout()
 {
     std::vector<std::unique_ptr<juce::RangedAudioParameter>> params;
-    params.reserve (justeq::kMaxBands * 12 + 12);
+    params.reserve (justeq::kMaxBands * 13 + 14);
 
     const juce::StringArray shapes {
         "Bell", "Low Shelf", "High Shelf", "Low Cut", "High Cut", "Notch", "Band Pass", "Tilt Shelf", "All Pass"
@@ -79,6 +79,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout justEqProcessor::createParam
 
         params.push_back (std::make_unique<juce::AudioParameterBool> (
             juce::ParameterID { bandParamId (i, "dyn_ext_sc"), 1 }, prefix + "Dynamic Ext SC", false));
+
+        params.push_back (std::make_unique<juce::AudioParameterBool> (
+            juce::ParameterID { bandParamId (i, "dyn_spectral"), 1 }, prefix + "Dynamic Spectral", false));
     }
 
     // ---- Global controls
@@ -99,10 +102,19 @@ juce::AudioProcessorValueTreeState::ParameterLayout justEqProcessor::createParam
 
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { "phase_mode", 1 }, "Phase Mode",
-        juce::StringArray { "Zero Latency", "Natural Phase" }, 0));
+        juce::StringArray { "Zero Latency", "Natural Phase", "Linear Phase" }, 0));
 
     params.push_back (std::make_unique<juce::AudioParameterBool> (
         juce::ParameterID { "auto_gain", 1 }, "Auto Gain", false));
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "tame", 1 }, "Tame",
+        juce::NormalisableRange<float> (0.0f, 12.0f, 0.1f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("dB")));
+
+    params.push_back (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "character", 1 }, "Character",
+        juce::StringArray { "Clean", "Subtle", "Warm" }, 0));
 
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { "listen", 1 }, "Listen",
@@ -166,6 +178,7 @@ justEqProcessor::justEqProcessor()
         b.dynThresh = apvts.getRawParameterValue (bandParamId (i, "dyn_thresh"));
         b.dynAuto   = apvts.getRawParameterValue (bandParamId (i, "dyn_auto"));
         b.dynExtSc  = apvts.getRawParameterValue (bandParamId (i, "dyn_ext_sc"));
+        b.dynSpectral = apvts.getRawParameterValue (bandParamId (i, "dyn_spectral"));
         meterBandDynDb[(std::size_t) i].store (0.0f, std::memory_order_relaxed);
     }
 
@@ -177,6 +190,8 @@ justEqProcessor::justEqProcessor()
     pListen       = apvts.getRawParameterValue ("listen");
     pBypass       = apvts.getRawParameterValue ("bypass");
     pInvert       = apvts.getRawParameterValue ("invert");
+    pCharacter    = apvts.getRawParameterValue ("character");
+    pTame         = apvts.getRawParameterValue ("tame");
     pProfile      = apvts.getRawParameterValue ("profile");
     pIntensity    = apvts.getRawParameterValue ("intensity");
     pAnalyzerTilt = apvts.getRawParameterValue ("analyzer_tilt");
@@ -184,6 +199,10 @@ justEqProcessor::justEqProcessor()
 
     apvts.addParameterListener ("intensity", this);
     apvts.addParameterListener ("phase_mode", this);
+    apvts.addParameterListener ("tame", this);
+    for (int i = 0; i < justeq::kMaxBands; ++i)
+        for (const char* suffix : { "active", "shape", "dyn_spectral" }) // these decide whether the Spectral stage (and its latency) is in use
+            apvts.addParameterListener (bandParamId (i, suffix), this);
 
     eq.prepare (48000.0);
     eq.setParams (readParams(), true);
@@ -192,6 +211,7 @@ justEqProcessor::justEqProcessor()
     setLatencySamples (lat);
 
     analyzer.prepare (48000.0);
+    share = std::make_unique<justeq::InstanceShare>();
     undoManager.clearUndoHistory();
     startThread (juce::Thread::Priority::normal);
 }
@@ -203,6 +223,10 @@ justEqProcessor::~justEqProcessor()
     cancelPendingUpdate();
     apvts.removeParameterListener ("intensity", this);
     apvts.removeParameterListener ("phase_mode", this);
+    apvts.removeParameterListener ("tame", this);
+    for (int i = 0; i < justeq::kMaxBands; ++i)
+        for (const char* suffix : { "active", "shape", "dyn_spectral" })
+            apvts.removeParameterListener (bandParamId (i, suffix), this);
     stopThread (2000);
 }
 
@@ -263,16 +287,19 @@ justeq::EqParams justEqProcessor::readParams() const
         dst.dynThreshDb = src.dynThresh->load (std::memory_order_relaxed);
         dst.dynAuto     = src.dynAuto->load (std::memory_order_relaxed) > 0.5f;
         dst.dynExtSc    = src.dynExtSc->load (std::memory_order_relaxed) > 0.5f;
+        dst.dynSpectral = src.dynSpectral->load (std::memory_order_relaxed) > 0.5f;
     }
 
     p.inputGainDb  = pInputGain->load (std::memory_order_relaxed);
     p.outputGainDb = pOutputGain->load (std::memory_order_relaxed);
     p.gainScale    = pGainScale->load (std::memory_order_relaxed) * 0.01f;
-    p.phaseMode    = (justeq::PhaseMode) std::clamp ((int) std::round (pPhaseMode->load (std::memory_order_relaxed)), 0, 1);
+    p.phaseMode    = (justeq::PhaseMode) std::clamp ((int) std::round (pPhaseMode->load (std::memory_order_relaxed)), 0, 2);
     p.autoGain     = pAutoGain->load (std::memory_order_relaxed) > 0.5f;
     p.listen       = (justeq::ListenMode) std::clamp ((int) std::round (pListen->load (std::memory_order_relaxed)), 0, 2);
     p.bypass       = pBypass->load (std::memory_order_relaxed) > 0.5f;
     p.invert       = pInvert->load (std::memory_order_relaxed) > 0.5f;
+    p.tameDb       = pTame->load (std::memory_order_relaxed);
+    p.character    = (justeq::Character) std::clamp ((int) std::round (pCharacter->load (std::memory_order_relaxed)), 0, 2);
     p.soloBand     = soloBandIndex.load (std::memory_order_relaxed);
     return p;
 }
@@ -366,6 +393,10 @@ void justEqProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
     meterInPeakDb.store (m.inputPeakDb, std::memory_order_relaxed);
     meterOutPeakDb.store (m.outputPeakDb, std::memory_order_relaxed);
     meterAutoGainDb.store (m.autoGainDb, std::memory_order_relaxed);
+    {
+        const float prevTame = meterTameDb.load (std::memory_order_relaxed);
+        meterTameDb.store (m.tameDb <= prevTame ? m.tameDb : prevTame * decay + m.tameDb * (1.0f - decay), std::memory_order_relaxed);
+    }
     for (int i = 0; i < justeq::kMaxBands; ++i)
     {
         const float cur = m.bandDynDb[(std::size_t) i];
@@ -414,8 +445,10 @@ int justEqProcessor::addBand (justeq::BandShape shape, float freqHz, float gainD
     set ("dyn_thresh", -20.0f);
     set ("dyn_auto", 1.0f);
     set ("dyn_ext_sc", 0.0f);
+    set ("dyn_spectral", 0.0f);
     set ("bypass", 0.0f);
     set ("active", 1.0f);
+    (void) apvts.copyState();
     sendChangeMessage();
     return freeIdx;
 }
@@ -436,8 +469,9 @@ void justEqProcessor::deleteBand (int bandIdx)
             p->endChangeGesture();
         }
     };
-    for (const char* s : { "active", "bypass", "shape", "gain", "q", "slope", "stereo", "dyn_range", "dyn_thresh", "dyn_auto", "dyn_ext_sc" })
+    for (const char* s : { "active", "bypass", "shape", "gain", "q", "slope", "stereo", "dyn_range", "dyn_thresh", "dyn_auto", "dyn_ext_sc", "dyn_spectral" })
         resetP (s);
+    (void) apvts.copyState();
     sendChangeMessage();
 }
 
@@ -460,6 +494,7 @@ void justEqProcessor::setBandParam (int bandIdx, const char* suffix, float plain
     else if (phase == 2)
     {
         p->endChangeGesture();
+        (void) apvts.copyState();
     }
 }
 
@@ -501,6 +536,7 @@ void justEqProcessor::finishLearn()
 
 void justEqProcessor::undo()
 {
+    (void) apvts.copyState();
     if (undoManager.undo())
         sendChangeMessage();
 }
@@ -533,6 +569,7 @@ void justEqProcessor::applyTreeUndoable (const juce::ValueTree& tree, const juce
                     rp->endChangeGesture();
                 }
             }
+    (void) apvts.copyState();
     suppressIntensityCallback.fetch_sub (1, std::memory_order_acq_rel);
 }
 
@@ -601,6 +638,7 @@ void justEqProcessor::applyBandsToHost (const std::array<justeq::BandParams, jus
         setParam (bandParamId (i, "dyn_thresh"), b.dynThreshDb);
         setParam (bandParamId (i, "dyn_auto"),   b.dynAuto ? 1.0f : 0.0f);
         setParam (bandParamId (i, "dyn_ext_sc"), b.dynExtSc ? 1.0f : 0.0f);
+        setParam (bandParamId (i, "dyn_spectral"), b.dynSpectral ? 1.0f : 0.0f);
     }
 
     if (resetGlobals)
@@ -611,24 +649,15 @@ void justEqProcessor::applyBandsToHost (const std::array<justeq::BandParams, jus
         if (pBypass->load (std::memory_order_relaxed) > 0.5f)
             setParam ("bypass", 0.0f);
     }
+    (void) apvts.copyState();
 }
 
 void justEqProcessor::parameterChanged (const juce::String& parameterID, float)
 {
-    if (parameterID == "phase_mode")
+    if (parameterID == "phase_mode" || parameterID == "tame" || parameterID.endsWith ("_dyn_spectral")
+        || parameterID.endsWith ("_active") || parameterID.endsWith ("_shape"))
     {
-        const bool nat = (int) std::round (pPhaseMode->load (std::memory_order_relaxed)) == 1;
-        const int lat = nat ? justeq::HalfbandStage2x::kLatencySamples : 0;
-        if (reportedLatency.exchange (lat, std::memory_order_relaxed) != lat)
-        {
-            if (juce::MessageManager::existsAndIsCurrentThread())
-                setLatencySamples (lat);
-            else
-            {
-                latencyUpdatePending.store (true, std::memory_order_release);
-                triggerAsyncUpdate();
-            }
-        }
+        updateLatency (false);
         return;
     }
 
@@ -680,6 +709,50 @@ void justEqProcessor::run()
     uint64_t localLearnGen = 0;
     double localLearnRate = 48000.0;
 
+    // Recent mono audio -> 1/3-octave spectrum published ~10x per second for other justEq instances
+    constexpr int kPubLen = 8192;
+    std::vector<float> pubRing ((std::size_t) kPubLen, 0.0f), pubLinear ((std::size_t) kPubLen, 0.0f);
+    int pubWrite = 0, samplesSincePub = 0;
+    juce::int64 lastPubMs = 0;
+    std::array<double, justeq::InstanceShare::kBands> pubPow {};
+    auto publishSpectrum = [&] (bool force) {
+        const auto nowMs = juce::Time::currentTimeMillis();
+        if (share == nullptr || ! share->isAvailable()
+            || (! (force && nowMs - lastPubMs > 500) && samplesSincePub < (int) (0.1 * localLearnRate)))
+            return;
+        samplesSincePub = 0;
+        lastPubMs = nowMs;
+        for (int i = 0; i < kPubLen; ++i)
+            pubLinear[(std::size_t) i] = pubRing[(std::size_t) ((pubWrite + i) % kPubLen)];
+        const auto spec = force ? justeq::SpectralProfile {}
+                                : justeq::analyzeSpectrum (pubLinear.data(), nullptr, pubLinear.size(), localLearnRate);
+        std::array<float, justeq::InstanceShare::kBands> bands {};
+        bool active = false;
+        for (int b = 0; b < justeq::InstanceShare::kBands; ++b)
+        {
+            const double p = spec.valid ? std::pow (10.0, 0.1 * spec.bandAbsDb[(std::size_t) b]) : 0.0;
+            pubPow[(std::size_t) b] = 0.5 * pubPow[(std::size_t) b] + 0.5 * p; // ~200 ms smoothing
+            bands[(std::size_t) b] = (float) (10.0 * std::log10 (pubPow[(std::size_t) b] + 1.0e-12));
+            active = active || bands[(std::size_t) b] > -80.0f;
+        }
+        share->publish (instanceName(), bands, active);
+        for (int b = 0; b < justeq::InstanceShare::kBands; ++b)
+            ownBandDb[(std::size_t) b].store (bands[(std::size_t) b], std::memory_order_relaxed);
+        ownActive.store (active, std::memory_order_relaxed);
+
+        // While learning against another instance, average its published spectrum over the take
+        if (learnPeerName.isNotEmpty() && learningState.load (std::memory_order_acquire) && spec.valid)
+        {
+            justeq::InstanceShare::Peer peer;
+            if (share->findPeer (learnPeerName, peer) && peer.active)
+            {
+                for (int b = 0; b < justeq::InstanceShare::kBands; ++b)
+                    learnPeerPow[(std::size_t) b] += std::pow (10.0, 0.1 * peer.bandDb[(std::size_t) b]);
+                ++learnPeerCount;
+            }
+        }
+    };
+
     while (! threadShouldExit() && ! stopWorker.load (std::memory_order_relaxed))
     {
         if (analyzerNeedsPrepare.exchange (false, std::memory_order_acq_rel))
@@ -710,6 +783,9 @@ void justEqProcessor::run()
             learnScPendingL.clear();
             learnScPendingR.clear();
             learnSawExtSc = false;
+            learnPeerPow.fill (0.0);
+            learnPeerCount = 0;
+            learnPeerName = getUnmaskPeer();
             const auto reserveN = (std::size_t) (15.5 * localLearnRate);
             learnAudioPendingL.reserve (reserveN);
             learnAudioPendingR.reserve (reserveN);
@@ -727,6 +803,7 @@ void justEqProcessor::run()
         int ready = audioFifo.getNumReady();
         if (ready <= 0 && ! finishNow)
         {
+            publishSpectrum (true); // keep our heartbeat alive while the host is not processing
             wait (25);
             continue;
         }
@@ -753,6 +830,12 @@ void justEqProcessor::run()
             }
             const int count = n1 + n2;
             audioFifo.finishedRead (count);
+            for (int i = 0; i < count; ++i)
+            {
+                pubRing[(std::size_t) pubWrite] = 0.5f * (tempL[(std::size_t) i] + tempR[(std::size_t) i]);
+                pubWrite = (pubWrite + 1) % kPubLen;
+            }
+            samplesSincePub += count;
             completedFrames += analyzer.pushSamples (tempL.data(), tempR.data(), (std::size_t) count);
             ready = audioFifo.getNumReady();
 
@@ -778,6 +861,8 @@ void justEqProcessor::run()
                 }
             }
         }
+
+        publishSpectrum (false);
 
         if (completedFrames <= 0 && ! finishNow)
             continue;
@@ -834,7 +919,21 @@ void justEqProcessor::run()
                 const float intensity = pIntensity->load (std::memory_order_relaxed) * 0.01f;
 
                 justeq::AiPrediction pred {};
-                if (learnSawExtSc && ! learnScPendingL.empty())
+                juce::String unmaskedAgainst;
+                if (! learnSawExtSc && learnPeerCount >= 10)
+                {
+                    // Smart Unmask against another justEq instance's averaged spectrum (no sidechain routing)
+                    std::array<float, justeq::kThirdOctBands> peerDb {};
+                    for (std::size_t b = 0; b < justeq::kThirdOctBands; ++b)
+                        peerDb[b] = (float) (10.0 * std::log10 (learnPeerPow[b] / (double) learnPeerCount + 1.0e-12));
+                    const auto peerSpec = justeq::AiEngine::profileFromBandDb (peerDb);
+                    pred = justeq::AiEngine::predictSmartUnmask (mainSpec, peerSpec, false);
+                    if (pred.numBands > 0)
+                        unmaskedAgainst = learnPeerName;
+                    else
+                        pred = justeq::AiEngine::predictSmartLearn (feat, mainSpec, selProfile);
+                }
+                else if (learnSawExtSc && ! learnScPendingL.empty())
                 {
                     const auto scSpec = justeq::analyzeSpectrum (learnScPendingL.data(), learnScPendingR.data(),
                                                                  learnScPendingL.size(), localLearnRate, &stopWorker);
@@ -864,6 +963,7 @@ void justEqProcessor::run()
                     learnAudioR.swap (learnAudioPendingR);
                     lastExplanation = juce::String (justeq::AiEngine::explain (pred, intensity));
                     lastSummary = (pred.smartUnmask ? juce::String ("Smart Unmask")
+                                                          + (unmaskedAgainst.isNotEmpty() ? " vs " + unmaskedAgainst : juce::String())
                                                     : juce::String (justeq::profileName (pred.detectedProfile)))
                                 + sep + juce::String (pred.numBands) + (pred.numBands == 1 ? " band" : " bands")
                                 + sep + juce::String (feat.lufsIntegrated, 1) + " LUFS";
@@ -896,6 +996,7 @@ justEqProcessor::Telemetry justEqProcessor::getTelemetry() const
     t.inputPeakDb           = meterInPeakDb.load (std::memory_order_relaxed);
     t.outputPeakDb          = meterOutPeakDb.load (std::memory_order_relaxed);
     t.autoGainDb            = meterAutoGainDb.load (std::memory_order_relaxed);
+    t.tameDb                = meterTameDb.load (std::memory_order_relaxed);
     t.inputLufs             = meterInLufs.load (std::memory_order_relaxed);
     t.crestDb               = meterCrestDb.load (std::memory_order_relaxed);
     t.subRatio              = meterSubRatio.load (std::memory_order_relaxed);
@@ -914,6 +1015,16 @@ justEqProcessor::Telemetry justEqProcessor::getTelemetry() const
     t.displayRangeIdx       = std::clamp ((int) std::round (pDisplayRange->load (std::memory_order_relaxed)), 0, 3);
     for (int i = 0; i < justeq::kMaxBands; ++i)
         t.bandDynDb[(std::size_t) i] = meterBandDynDb[(std::size_t) i].load (std::memory_order_relaxed);
+
+    if (const auto peerName = getUnmaskPeer(); peerName.isNotEmpty() && share != nullptr)
+    {
+        justeq::InstanceShare::Peer peer;
+        if (share->findPeer (peerName, peer))
+        {
+            t.peerActive = peer.active;
+            t.peerBandDb = peer.bandDb;
+        }
+    }
 
     // Estimate output LUFS from input LUFS + midband EQ average + auto-gain + output trim
     if (t.inputLufs > -68.0f)
@@ -947,6 +1058,52 @@ void justEqProcessor::copySpectrumHistory (std::array<float, kSpecHistory>& preD
         postDest[(std::size_t) i] = postRing[idx].load (std::memory_order_relaxed);
         scDest[(std::size_t) i]   = scRing[idx].load (std::memory_order_relaxed);
     }
+}
+
+justEqProcessor::MixSnapshot justEqProcessor::mixSnapshot() const
+{
+    MixSnapshot m;
+    m.selfName = instanceName();
+    m.selfActive = ownActive.load (std::memory_order_relaxed);
+    for (int b = 0; b < justeq::InstanceShare::kBands; ++b)
+        m.selfBandDb[(std::size_t) b] = ownBandDb[(std::size_t) b].load (std::memory_order_relaxed);
+    if (share != nullptr)
+        m.peers = share->peers();
+    std::sort (m.peers.begin(), m.peers.end(), [] (const auto& a, const auto& b) { return a.name.compareNatural (b.name) < 0; });
+    return m;
+}
+
+juce::StringArray justEqProcessor::peerNames() const
+{
+    juce::StringArray names;
+    if (share != nullptr)
+        for (const auto& p : share->peers())
+            names.addIfNotAlreadyThere (p.name);
+    names.sortNatural();
+    return names;
+}
+
+void justEqProcessor::setUnmaskPeer (const juce::String& name)
+{
+    {
+        const juce::ScopedLock sl (stateLock);
+        unmaskPeer = name;
+    }
+    sendChangeMessage();
+}
+
+juce::String justEqProcessor::instanceName() const
+{
+    const juce::ScopedLock sl (stateLock);
+    if (trackName.isNotEmpty())
+        return trackName;
+    return "justEq " + juce::String::toHexString ((int) (reinterpret_cast<std::uintptr_t> (this) >> 4) & 0xffff).paddedLeft ('0', 4).toUpperCase();
+}
+
+void justEqProcessor::updateTrackProperties (const TrackProperties& props)
+{
+    const juce::ScopedLock sl (stateLock);
+    trackName = props.name.has_value() ? props.name->trim() : juce::String();
 }
 
 juce::String justEqProcessor::statusLine() const
@@ -1105,6 +1262,7 @@ std::unique_ptr<juce::XmlElement> justEqProcessor::createStateXml()
         tree.setProperty ("learnedSummary", lastSummary, nullptr);
         tree.setProperty ("learnedExplanation", lastExplanation, nullptr);
         tree.setProperty ("presetName", currentPresetName, nullptr);
+        tree.setProperty ("unmaskPeer", unmaskPeer, nullptr);
         if (hasLearned.load (std::memory_order_relaxed))
         {
             tree.setProperty ("ai_numBands", learnedPrediction.numBands, nullptr);
@@ -1132,6 +1290,7 @@ std::unique_ptr<juce::XmlElement> justEqProcessor::createStateXml()
                 tree.setProperty (p + "dt",  b.dynThreshDb, nullptr);
                 tree.setProperty (p + "da",  b.dynAuto, nullptr);
                 tree.setProperty (p + "ds",  b.dynExtSc, nullptr);
+                tree.setProperty (p + "dx",  b.dynSpectral, nullptr);
             }
         }
     }
@@ -1157,6 +1316,8 @@ void justEqProcessor::restoreLearnedFromTree (const juce::ValueTree& tree, bool 
     }
     if (tree.hasProperty ("presetName"))
         currentPresetName = tree.getProperty ("presetName").toString();
+    if (tree.hasProperty ("unmaskPeer"))
+        unmaskPeer = tree.getProperty ("unmaskPeer").toString();
 
     if (learned)
     {
@@ -1186,6 +1347,7 @@ void justEqProcessor::restoreLearnedFromTree (const juce::ValueTree& tree, bool 
             b.dynThreshDb = juce::jlimit (-60.0f, 0.0f, (float) tree.getProperty (p + "dt", -20.0));
             b.dynAuto     = (bool) tree.getProperty (p + "da", true);
             b.dynExtSc    = (bool) tree.getProperty (p + "ds", false);
+            b.dynSpectral = (bool) tree.getProperty (p + "dx", false);
         }
     }
     hasLearned.store (learned, std::memory_order_release);
@@ -1230,9 +1392,15 @@ void justEqProcessor::applyStateXml (const juce::XmlElement& xml, bool snapDsp)
         snapDspRequested.store (true, std::memory_order_release);
         undoManager.clearUndoHistory();
     }
-    const bool nat = (int) std::round (pPhaseMode->load (std::memory_order_relaxed)) == 1;
-    const int lat = nat ? justeq::HalfbandStage2x::kLatencySamples : 0;
-    reportedLatency.store (lat, std::memory_order_relaxed);
+    updateLatency (true);
+    sendChangeMessage();
+}
+
+void justEqProcessor::updateLatency (bool always)
+{
+    const int lat = justeq::EqEngine::latencyFor (readParams(), currentSampleRate.load (std::memory_order_relaxed));
+    if (reportedLatency.exchange (lat, std::memory_order_relaxed) == lat && ! always)
+        return;
     if (juce::MessageManager::existsAndIsCurrentThread())
         setLatencySamples (lat);
     else
@@ -1240,7 +1408,6 @@ void justEqProcessor::applyStateXml (const juce::XmlElement& xml, bool snapDsp)
         latencyUpdatePending.store (true, std::memory_order_release);
         triggerAsyncUpdate();
     }
-    sendChangeMessage();
 }
 
 // ---------------------------------------------------------------- Factory Presets
@@ -1256,6 +1423,7 @@ struct PresetBand
     justeq::BandStereo stereo = justeq::BandStereo::Stereo;
     float dynRangeDb = 0.0f;
     bool dynExtSc = false;
+    bool dynSpectral = false;
 };
 
 struct FactoryPreset
@@ -1336,6 +1504,10 @@ const std::vector<FactoryPreset>& factoryPresets()
             { S::Bell,      1500.0f, 0.0f, 2.0f,  1, St::Stereo, -4.5f, true },
             { S::Bell,      3500.0f, 0.0f, 2.2f,  1, St::Stereo, -4.0f, true },
         } },
+        { "Spectral Resonance Tamer", false, {
+            { S::LowCut,    70.0f,   0.0f, 0.71f, 1 },
+            { S::Bell,      2500.0f, 0.0f, 0.5f,  1, St::Stereo, -6.0f, false, true },
+        } },
     };
     return presets;
 }
@@ -1387,6 +1559,7 @@ void justEqProcessor::selectFactoryPreset (int index, bool notifyHostProgram)
         d.dynRangeDb = s.dynRangeDb;
         d.dynAuto = true;
         d.dynExtSc = s.dynExtSc;
+        d.dynSpectral = s.dynSpectral;
     }
 
     hasLearned.store (false, std::memory_order_release);
@@ -1404,6 +1577,8 @@ void justEqProcessor::selectFactoryPreset (int index, bool notifyHostProgram)
     setGlobal ("output_gain", 0.0f);
     setGlobal ("phase_mode", pr.naturalPhase ? 1.0f : 0.0f);
     setGlobal ("auto_gain", 0.0f);
+    setGlobal ("character", 0.0f);
+    setGlobal ("tame", 0.0f);
     suppressIntensityCallback.fetch_sub (1, std::memory_order_acq_rel);
 
     {

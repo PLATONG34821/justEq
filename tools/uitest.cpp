@@ -5,6 +5,7 @@
 // - External Sidechain Smart Unmask & live collision spectrum
 // - Interactive band creation/deletion, Dynamic EQ animation, Band Solo, Auto-Gain
 // - Factory presets, .jeqpreset user presets, DAW state save/reload, Undo/Redo, A/B compare, Warnings
+// - Linear Phase & Spectral-band PDC, Analog Character, multi-instance spectrum sharing & Smart Unmask vs an instance
 #include "../src/plugin/PluginEditor.h"
 #include "../src/plugin/PluginProcessor.h"
 
@@ -61,7 +62,7 @@ justeq::ui::ChoiceMenu* findMenu (juce::Component& parent, const juce::String& p
 struct TrackSynth
 {
     std::uint32_t seed = 1337;
-    double phase = 0.0;
+    double phase = 0.0, scPhase = 0.0;
     double sr = 48000.0;
     double lpState = 0.0;
 
@@ -108,7 +109,8 @@ struct TrackSynth
     {
         for (int i = 0; i < n; ++i)
         {
-            const double t = phase / sr;
+            const double t = scPhase / sr;
+            scPhase += 1.0;
             const double gate = (std::fmod (t, 0.8) < 0.55) ? 1.0 : 0.05;
             const double v = (0.45 * std::sin (2.0 * std::numbers::pi * 1250.0 * t)
                             + 0.38 * std::sin (2.0 * std::numbers::pi * 2800.0 * t)
@@ -158,7 +160,28 @@ int main (int argc, char** argv)
     pumpMs (50);
     check (proc->getLatencySamples() == justeq::HalfbandStage2x::kLatencySamples,
            "Natural Phase reports exact " + juce::String (justeq::HalfbandStage2x::kLatencySamples) + "-sample PDC");
-    snapshot (*editor, outDir.getChildFile ("7-output-page.png"));
+    phaseMenu->select (2); // Linear Phase
+    pumpMs (50);
+    check (proc->getLatencySamples() == justeq::LinearPhaseFir::latencyFor (48000.0),
+           "Linear Phase reports " + juce::String (proc->getLatencySamples()) + "-sample PDC");
+    auto* characterMenu = findMenu (*editor, "character");
+    check (characterMenu != nullptr && characterMenu->isVisible(), "Character menu visible on Output page");
+    characterMenu->select (2);
+    pumpMs (40);
+    check (proc->getTelemetry().params.character == justeq::Character::Warm, "Character menu selects Warm");
+    if (auto* tame = proc->parameters().getParameter ("tame"))
+    {
+        tame->setValueNotifyingHost (tame->convertTo0to1 (6.0f));
+        pumpMs (60);
+        const int withTame = proc->getLatencySamples();
+        snapshot (*editor, outDir.getChildFile ("7-output-page.png"));
+        tame->setValueNotifyingHost (0.0f);
+        pumpMs (60);
+        check (withTame == justeq::LinearPhaseFir::latencyFor (48000.0) + justeq::SpectralDynamics::latencyFor (48000.0)
+                   && proc->getLatencySamples() == justeq::LinearPhaseFir::latencyFor (48000.0),
+               "Tame adds the Spectral stage's PDC on top of Linear Phase (" + juce::String (withTame) + " smp) and removes it at Off");
+    }
+    characterMenu->select (0);
     phaseMenu->select (0); // back to Zero Latency
     pumpMs (40);
     check (proc->getLatencySamples() == 0, "Zero Latency restores 0-sample PDC");
@@ -307,6 +330,40 @@ int main (int argc, char** argv)
            "Loading .jeqpreset restores saved bands");
     userPreset.deleteFile();
 
+    std::printf ("3b. Spectral Band (latency follows the toggle)\n");
+    {
+        const int sb = proc->addBand (justeq::BandShape::Bell, 3000.0f, 0.0f, 0.7f);
+        pumpMs (40);
+        proc->setBandParam (sb, "dyn_range", -6.0f, 0);
+        proc->setBandParam (sb, "dyn_range", -6.0f, 1);
+        proc->setBandParam (sb, "dyn_range", -6.0f, 2);
+        editor->selectBand (sb);
+        editor->showPage (justEqEditor::Page::Band);
+        pumpMs (40);
+        auto* spectralToggle = findButton (*editor, "Spectral");
+        check (spectralToggle != nullptr && spectralToggle->isVisible() && spectralToggle->isEnabled(), "Spectral toggle on the Band page");
+        spectralToggle->triggerClick();
+        pumpMs (60);
+        const int withSpectral = proc->getLatencySamples();
+        juce::AudioBuffer<float> blk (2, 512);
+        for (int b = 0; b < 120; ++b)
+        {
+            synth.fillBlock (blk.getWritePointer (0), blk.getWritePointer (1), 512, 0.5f, true);
+            proc->processBlock (blk, midi);
+            if (b % 12 == 0) pumpMs (12);
+        }
+        pumpMs (60);
+        const float liveSpectral = proc->getTelemetry().bandDynDb[(std::size_t) sb];
+        snapshot (*editor, outDir.getChildFile ("9-spectral-band.png"));
+        spectralToggle->triggerClick();
+        pumpMs (60);
+        check (withSpectral == justeq::SpectralDynamics::latencyFor (48000.0) && proc->getLatencySamples() == 0 && liveSpectral < -0.5f,
+               "Spectral band adds " + juce::String (withSpectral) + " smp PDC while on (live reduction "
+                   + juce::String (liveSpectral, 1) + " dB), 0 when off");
+        proc->deleteBand (sb);
+        pumpMs (40);
+    }
+
     std::printf ("4. External Sidechain Smart Unmask & Collision Spectrum\n");
     {
         // Enable external sidechain bus on a dedicated processor+editor instance
@@ -320,9 +377,20 @@ int main (int argc, char** argv)
         juce::AudioBuffer<float> scBlock (4, 512);
         scProc->startLearn();
         pumpMs (40);
+        auto addRegister = [] (juce::AudioBuffer<float>& buf, double& ph) {
+            for (int i = 0; i < buf.getNumSamples(); ++i, ph += 1.0)
+            {
+                const float v = (float) (0.16 * std::sin (2.0 * std::numbers::pi * 1250.0 * ph / 48000.0)
+                                       + 0.10 * std::sin (2.0 * std::numbers::pi * 2650.0 * ph / 48000.0));
+                buf.getWritePointer (0)[i] += v;
+                buf.getWritePointer (1)[i] += v;
+            }
+        };
+        double regPhase = 0.0;
         for (int b = 0; b < 380; ++b) // ~4 s of colliding Main + Sidechain
         {
             synth.fillBlock (scBlock.getWritePointer (0), scBlock.getWritePointer (1), 512, 0.5f, false);
+            addRegister (scBlock, regPhase);
             synth.fillCollisionSc (scBlock.getWritePointer (2), scBlock.getWritePointer (3), 512, 0.65f);
             scProc->processBlock (scBlock, midi);
             if (b % 16 == 0) pumpMs (12);
@@ -335,6 +403,7 @@ int main (int argc, char** argv)
         for (int b = 0; b < 55; ++b)
         {
             synth.fillBlock (scBlock.getWritePointer (0), scBlock.getWritePointer (1), 512, 0.55f, false);
+            addRegister (scBlock, regPhase);
             synth.fillCollisionSc (scBlock.getWritePointer (2), scBlock.getWritePointer (3), 512, 0.72f);
             scProc->processBlock (scBlock, midi);
             if (b % 10 == 0) pumpMs (20);
@@ -348,6 +417,127 @@ int main (int argc, char** argv)
         check (layoutOk && scTel.sidechainBusConnected && scTel.sidechainActive && hasExtScDynBand,
                "Smart Unmask auto-carved Ext-SC dynamic bands: \"" + scProc->explanation() + "\"");
         snapshot (*scEd, outDir.getChildFile ("5-unmask-sc.png"));
+    }
+
+    std::printf ("4b. Multi-Instance Spectrum Sharing & Smart Unmask vs another justEq\n");
+    {
+        // Raw shared-memory slots: a peer sees the other's name/spectrum but never itself
+        const auto shm = juce::File::createTempFile ("shm");
+        {
+            justeq::InstanceShare a (shm), b (shm);
+            std::array<float, justeq::InstanceShare::kBands> bands {};
+            bands.fill (-40.0f);
+            bands[17] = -12.0f;
+            a.publish ("Lead Vox", bands, true);
+            b.publish ("Pads", bands, false);
+            justeq::InstanceShare::Peer seen;
+            const auto bPeers = b.peers();
+            check (a.isAvailable() && bPeers.size() == 1 && b.findPeer ("Lead Vox", seen)
+                       && std::abs (seen.bandDb[17] + 12.0f) < 1.0e-4f && seen.active && a.peers().size() == 1 && ! a.peers()[0].active,
+                   "Memory-mapped slots: each instance sees the other's live spectrum, never itself");
+        }
+        {
+            justeq::InstanceShare c (shm);
+            check (c.peers().empty(), "Closed instances release their slots");
+        }
+        shm.deleteFile();
+
+        // Two real processors: "Pads" learns against "Lead Vox" with no sidechain routing
+        auto lead = std::make_unique<justEqProcessor>();
+        auto pads = std::make_unique<justEqProcessor>();
+        juce::AudioProcessor::TrackProperties tpLead, tpPads;
+        tpLead.name = juce::String ("Lead Vox");
+        tpPads.name = juce::String ("Pads");
+        lead->updateTrackProperties (tpLead);
+        pads->updateTrackProperties (tpPads);
+        lead->prepareToPlay (48000.0, 512);
+        pads->prepareToPlay (48000.0, 512);
+        std::unique_ptr<justEqEditor> padsEd (dynamic_cast<justEqEditor*> (pads->createEditor()));
+
+        juce::AudioBuffer<float> leadBuf (2, 512), padBuf (2, 512);
+        TrackSynth leadSynth, padSynth;
+        double padRegPhase = 0.0;
+        auto padsWithRegister = [&] {
+            padSynth.fillBlock (padBuf.getWritePointer (0), padBuf.getWritePointer (1), 512, 0.5f, false);
+            for (int i = 0; i < 512; ++i, padRegPhase += 1.0) // pads sit right in the lead's 1.25 / 2.65 kHz register
+            {
+                const float v = (float) (0.16 * std::sin (2.0 * std::numbers::pi * 1250.0 * padRegPhase / 48000.0)
+                                       + 0.10 * std::sin (2.0 * std::numbers::pi * 2650.0 * padRegPhase / 48000.0));
+                padBuf.getWritePointer (0)[i] += v;
+                padBuf.getWritePointer (1)[i] += v;
+            }
+        };
+        bool peerListed = false;
+        for (int b = 0; b < 60; ++b)
+        {
+            leadSynth.fillCollisionSc (leadBuf.getWritePointer (0), leadBuf.getWritePointer (1), 512, 0.6f);
+            lead->processBlock (leadBuf, midi);
+            pumpMs (10);
+            peerListed = peerListed || pads->peerNames().contains ("Lead Vox");
+        }
+        pads->setUnmaskPeer ("Lead Vox");
+        pads->startLearn();
+        pumpMs (40);
+        for (int b = 0; b < 420; ++b) // ~4.5 s of both tracks playing
+        {
+            leadSynth.fillCollisionSc (leadBuf.getWritePointer (0), leadBuf.getWritePointer (1), 512, 0.6f);
+            padsWithRegister();
+            lead->processBlock (leadBuf, midi);
+            pads->processBlock (padBuf, midi);
+            if (b % 8 == 0) pumpMs (10);
+        }
+        pads->finishLearn();
+        for (int w = 0; (pads->isLearning() || ! pads->hasLearnedModel()) && w < 5000; w += 40)
+            pumpMs (40);
+        for (int b = 0; b < 40; ++b)
+        {
+            leadSynth.fillCollisionSc (leadBuf.getWritePointer (0), leadBuf.getWritePointer (1), 512, 0.6f);
+            padsWithRegister();
+            lead->processBlock (leadBuf, midi);
+            pads->processBlock (padBuf, midi);
+            if (b % 6 == 0) pumpMs (20);
+        }
+        pumpMs (150);
+
+        const auto tel = pads->getTelemetry();
+        bool selfTriggeredCut = false;
+        for (const auto& b : tel.params.bands)
+            if (b.active && ! b.dynExtSc && b.dynRangeDb < -1.0f && std::abs (b.gainDb) < 0.05f) selfTriggeredCut = true;
+        check (peerListed && tel.peerActive && selfTriggeredCut && pads->statusLine().contains ("vs Lead Vox"),
+               "Smart Unmask vs another instance: \"" + pads->statusLine() + "\" -> \"" + pads->explanation() + "\"");
+        padsEd->showPage (justEqEditor::Page::Ai);
+        pumpMs (80);
+        snapshot (*padsEd, outDir.getChildFile ("8-unmask-instance.png"));
+
+        // Mix page: the lead shows up with its collision band, and clicking it toggles the Unmask target
+        findButton (*padsEd, "page Mix")->triggerClick();
+        for (int b = 0; b < 30; ++b)
+        {
+            leadSynth.fillCollisionSc (leadBuf.getWritePointer (0), leadBuf.getWritePointer (1), 512, 0.6f);
+            padsWithRegister();
+            lead->processBlock (leadBuf, midi);
+            pads->processBlock (padBuf, midi);
+            if (b % 5 == 0) pumpMs (25);
+        }
+        pumpMs (250);
+        const auto mix = pads->mixSnapshot();
+        float clash1250 = 0.0f;
+        for (const auto& peer : mix.peers)
+            if (peer.name == "Lead Vox")
+                clash1250 = justeq::AiEngine::maskingCarve (justeq::AiEngine::profileFromBandDb (mix.selfBandDb),
+                                                            justeq::AiEngine::profileFromBandDb (peer.bandDb))[18];
+        auto* mixView = findChild<justeq::ui::MixView> (*padsEd);
+        check (mixView != nullptr && mixView->isVisible() && mix.selfActive && clash1250 > 3.0f,
+               "Mix page lists Lead Vox with a 1.25 kHz collision (score " + juce::String (clash1250, 1) + ")");
+        snapshot (*padsEd, outDir.getChildFile ("10-mix-page.png"));
+        mixView->mouseDown (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), { 60.0f, 36.0f },
+                                              {}, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, mixView, mixView, juce::Time::getCurrentTime(),
+                                              { 60.0f, 36.0f }, juce::Time::getCurrentTime(), 1, false));
+        pumpMs (40);
+        check (pads->getUnmaskPeer().isEmpty(), "Clicking the targeted row on the Mix page returns Unmask to the External Sidechain");
+        padsEd.reset();
+        pads.reset();
+        lead.reset();
     }
 
     std::printf ("5. Interactive Band Add/Delete, Undo/Redo, A/B Slots, Warnings & UpdateCheck\n");

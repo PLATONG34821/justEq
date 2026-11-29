@@ -13,7 +13,8 @@
 namespace justeq::ui
 {
 /** Full-width interactive parametric + dynamic EQ display:
-    - Live 4096-pt Hann FFT Pre-EQ, Post-EQ, and External Sidechain spectra with selectable tilt
+    - Live dual-FFT (4096-pt full rate + 4096-pt on 4x decimated bass) Pre-EQ, Post-EQ and External
+      Sidechain spectra with selectable tilt
     - Real-time masking collision haze whenever External Sidechain overlaps Main
     - Individual selected-band fill, static combined curve, and animated live dynamic EQ ribbon
     - Direct mouse workflow: double-click empty to add smart-shaped band, drag Freq/Gain (Shift=fine),
@@ -61,7 +62,7 @@ private:
     float nodeDisplayGainDb (int idx) const;
     juce::Point<float> nodePos (int idx) const;
     int hitNode (juce::Point<float> pos) const;
-    void computeFftInto (const float* samples, int count, std::vector<float>& smoothedDb, bool clearToFloor);
+    void computeFftInto (const float* samples, int count, std::vector<float>& smoothedDb, bool clearToFloor, int decimation = 1);
     void showNodeMenu (int bandIdx);
     void endActiveDrag();
 
@@ -72,6 +73,12 @@ private:
     std::vector<float> preSpecDb  = std::vector<float> ((std::size_t) kFftSize / 2, -140.0f);
     std::vector<float> postSpecDb = std::vector<float> ((std::size_t) kFftSize / 2, -140.0f);
     std::vector<float> scSpecDb   = std::vector<float> ((std::size_t) kFftSize / 2, -140.0f);
+    // Dual-FFT multirate analysis: the same 4096-pt FFT on a 4x decimated copy gives 4x finer bass bins
+    // (2.9 Hz at 48 kHz) below ~300 Hz while the fast full-rate FFT keeps mids and highs responsive.
+    static constexpr int kBassDecimation = 4;
+    std::vector<float> preBassDb  = std::vector<float> ((std::size_t) kFftSize / 2, -140.0f);
+    std::vector<float> postBassDb = std::vector<float> ((std::size_t) kFftSize / 2, -140.0f);
+    std::vector<float> scBassDb   = std::vector<float> ((std::size_t) kFftSize / 2, -140.0f);
     bool hasScSpec = false;
 
     justEqProcessor::Telemetry tel {};

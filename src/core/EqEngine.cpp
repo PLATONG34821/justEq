@@ -14,12 +14,13 @@ inline double clampd (double v, double lo, double hi) noexcept { return v < lo ?
 inline double dbToLin (double db) noexcept { return std::pow (10.0, db * 0.05); }
 inline float linToDb (double lin) noexcept { return (float) (20.0 * std::log10 (std::max (lin, 1.0e-6))); }
 
-// Design a single 2nd-order Cytomic TPT SVF section.
+// Design a single 2nd-order Cytomic TPT SVF section. With prewarp = false, g is the unwarped analog
+// corner (pi * fc / fs), i.e. the analog prototype that designMatchedSection() matches.
 void designSvfSection (BandShape shape, double freqHz, double gainDb, double q, double rate,
-                       double& gOut, double& kOut, double& m0, double& m1, double& m2) noexcept
+                       double& gOut, double& kOut, double& m0, double& m1, double& m2, bool prewarp = true) noexcept
 {
     const double fc = clampd (freqHz, 10.0, 0.48 * rate);
-    const double g0 = std::tan (std::numbers::pi * fc / rate);
+    const double g0 = prewarp ? std::tan (std::numbers::pi * fc / rate) : std::numbers::pi * fc / rate;
     const double k0 = 1.0 / clampd (q, 0.05, 30.0);
     const double A = std::pow (10.0, clampd (gainDb, -36.0, 36.0) / 40.0);
 
@@ -88,9 +89,11 @@ void designSvfSection (BandShape shape, double freqHz, double gainDb, double q, 
 }
 
 // Exact digital magnitude squared of a TPT SVF section at frequency `f` (Hz) using bilinear variable s = j * tan(pi*f/fs).
-double svfSectionMagSq (double g, double k, double m0, double m1, double m2, double fHz, double rate) noexcept
+double svfSectionMagSq (double g, double k, double m0, double m1, double m2, double fHz, double rate, bool analog = false) noexcept
 {
-    const double w = std::tan (std::numbers::pi * clampd (fHz, 1.0, 0.495 * rate) / rate);
+    // analog = true: the unwarped analog prototype (g from designSvfSection (..., prewarp = false))
+    const double w = analog ? std::numbers::pi * clampd (fHz, 1.0, 0.5 * rate) / rate
+                            : std::tan (std::numbers::pi * clampd (fHz, 1.0, 0.495 * rate) / rate);
     const double s = w / std::max (1.0e-12, g); // normalized analog frequency s/wc
     // H(j*s) = (m0*(1 - s^2 + j*k*s) + m1*(j*s) + m2) / ((1 - s^2) + j*k*s)
     const double denR = 1.0 - s * s;
@@ -102,10 +105,88 @@ double svfSectionMagSq (double g, double k, double m0, double m1, double m2, dou
     return numSq / std::max (1.0e-30, denSq);
 }
 
-double onePoleMagSq (double fcHz, double fHz, double rate, bool highPass) noexcept
+// Cramp-free zero-latency design (after Vicanek, "Matched Second Order Digital Filters", 2016): poles by
+// impulse invariance, numerator solved so |H| equals the analog prototype exactly at DC, at the centre
+// frequency and at Nyquist. The resulting biquad is mapped back onto the TPT SVF (v0/v1/v2 span every
+// 2nd-order numerator over the shared denominator), so the modulation-safe SVF structure is kept.
+void designMatchedSection (BandShape shape, double freqHz, double gainDb, double q, double rate,
+                           double& gOut, double& kOut, double& m0, double& m1, double& m2) noexcept
 {
-    const double g = std::tan (std::numbers::pi * clampd (fcHz, 10.0, 0.48 * rate) / rate);
-    const double w = std::tan (std::numbers::pi * clampd (fHz, 1.0, 0.495 * rate) / rate);
+    if (shape == BandShape::AllPass || shape == BandShape::TiltShelf)
+    {
+        designSvfSection (shape, freqHz, gainDb, q, rate, gOut, kOut, m0, m1, m2);
+        return;
+    }
+
+    double ga, ka, am0, am1, am2;
+    designSvfSection (shape, freqHz, gainDb, q, rate, ga, ka, am0, am1, am2, false);
+    auto analogMagSq = [&] (double u) { // u = pi * f / fs, unwarped
+        const double sn = u / ga;
+        const double denR = 1.0 - sn * sn, denI = ka * sn;
+        const double numR = am0 * denR + am2, numI = (am0 * ka + am1) * sn;
+        return (numR * numR + numI * numI) / std::max (1.0e-30, denR * denR + denI * denI);
+    };
+
+    // Poles: z = exp(s T), analog poles s = wc * (-zeta +/- sqrt(zeta^2 - 1)), wc * T = 2 * ga.
+    const double zeta = 0.5 * ka;
+    double a1, a2;
+    if (zeta < 1.0)
+    {
+        const double r = std::exp (-2.0 * ga * zeta);
+        const double theta = std::min (2.0 * ga * std::sqrt (1.0 - zeta * zeta), 0.98 * std::numbers::pi);
+        a1 = -2.0 * r * std::cos (theta);
+        a2 = r * r;
+    }
+    else
+    {
+        const double sq = std::sqrt (zeta * zeta - 1.0);
+        const double z1 = std::exp (2.0 * ga * (-zeta + sq)), z2 = std::exp (2.0 * ga * (-zeta - sq));
+        a1 = -(z1 + z2);
+        a2 = z1 * z2;
+    }
+
+    // |A(w)|^2 = A0 phi0 + A1 phi1 + A2 phi2 with phi0 = cos^2(w/2), phi1 = sin^2(w/2), phi2 = 4 phi0 phi1
+    const double A0 = (1.0 + a1 + a2) * (1.0 + a1 + a2);
+    const double A1 = (1.0 - a1 + a2) * (1.0 - a1 + a2);
+    const double A2 = -4.0 * a2;
+    const double halfPi = 0.5 * std::numbers::pi;
+    const double uc = std::min (std::numbers::pi * clampd (freqHz, 10.0, 0.48 * rate) / rate, 0.45 * std::numbers::pi);
+    const double p1 = std::sin (uc) * std::sin (uc), p0 = 1.0 - p1, p2 = 4.0 * p0 * p1;
+    const double B0 = analogMagSq (0.0) * A0;
+    const double B1 = analogMagSq (halfPi) * A1;
+    const double B2 = (analogMagSq (uc) * (A0 * p0 + A1 * p1 + A2 * p2) - B0 * p0 - B1 * p1) / p2;
+
+    const double sB0 = std::sqrt (B0), sB1 = std::sqrt (B1);
+    const double W = 0.5 * (sB0 + sB1);
+    const double b0 = 0.5 * (W + std::sqrt (std::max (0.0, W * W + B2)));
+    const double b2 = b0 > 1.0e-15 ? -B2 / (4.0 * b0) : 0.0;
+    const double b1 = 0.5 * (sB0 - sB1);
+
+    // Biquad -> TPT SVF: a1 = 2(g^2 - 1)/a0, a2 = (1 - kg + g^2)/a0, a0 = 1 + kg + g^2
+    const double g = std::sqrt (std::max (1.0e-18, (1.0 + a2 + a1) / (1.0 + a2 - a1)));
+    const double a0 = 4.0 / (1.0 + a2 - a1);
+    const double k = a0 * (1.0 - a2) / (2.0 * g);
+    const double nA = 0.25 * a0 * (b0 - b1 + b2);
+    const double nB = 0.5 * a0 * (b0 - b2);
+    const double nC = 0.25 * a0 * (b0 + b1 + b2);
+    gOut = g;
+    kOut = k;
+    m0 = nA;
+    m1 = nB / g - nA * k;
+    m2 = nC / (g * g) - nA;
+}
+
+void designSection (bool matched, BandShape shape, double freqHz, double gainDb, double q, double rate,
+                    double& g, double& k, double& m0, double& m1, double& m2) noexcept
+{
+    if (matched) designMatchedSection (shape, freqHz, gainDb, q, rate, g, k, m0, m1, m2);
+    else         designSvfSection (shape, freqHz, gainDb, q, rate, g, k, m0, m1, m2);
+}
+
+double onePoleMagSq (double fcHz, double fHz, double rate, bool highPass, bool analog = false) noexcept
+{
+    const double g = analog ? clampd (fcHz, 10.0, 0.48 * rate) : std::tan (std::numbers::pi * clampd (fcHz, 10.0, 0.48 * rate) / rate);
+    const double w = analog ? clampd (fHz, 1.0, 0.5 * rate) : std::tan (std::numbers::pi * clampd (fHz, 1.0, 0.495 * rate) / rate);
     const double r = w / std::max (1.0e-12, g);
     const double r2 = r * r;
     return highPass ? (r2 / (1.0 + r2)) : (1.0 / (1.0 + r2));
@@ -119,6 +200,30 @@ double butterworthQ (int j, int sections, bool hasFirstOrder) noexcept
     return 0.5 / std::sin (angle);
 }
 } // namespace
+
+void EqEngine::setupCharacter (Character c)
+{
+    lastCharacter = c;
+    satA = c == Character::Warm ? 1.4 : 0.7;
+    satB = c == Character::Warm ? 0.12 : 0.0;
+    satT0 = std::tanh (satA * satB);
+    satNorm = 1.0 / (satA * (1.0 - satT0 * satT0));
+}
+
+// Only the nonlinear residual f(x) - x is shaped (first-order antiderivative anti-aliasing), so the
+// linear part of every band stays exact and ADAA's half-sample smoothing never colours the EQ curve.
+double EqEngine::characterResidual (double x, double& x1) const noexcept
+{
+    auto logCosh = [] (double u) { const double au = std::fabs (u); return au + std::log1p (std::exp (-2.0 * au)) - std::numbers::ln2; };
+    auto resid = [this] (double v) { return (std::tanh (satA * (v + satB)) - satT0) * satNorm - v; };
+    auto residAnti = [&] (double v) {
+        return (logCosh (satA * (v + satB)) / satA - satT0 * v) * satNorm - 0.5 * v * v;
+    };
+    const double dx = x - x1;
+    const double y = std::fabs (dx) > 1.0e-5 ? (residAnti (x) - residAnti (x1)) / dx : resid (0.5 * (x + x1));
+    x1 = x;
+    return y;
+}
 
 void EqEngine::OnePoleD::set (double freqHz, double rate, bool hp) noexcept
 {
@@ -136,6 +241,7 @@ void EqEngine::BandState::reset()
     detL.reset();
     detR.reset();
     envSq = 0.0;
+    satX1[0] = satX1[1] = 0.0;
     autoBaseSq = 1.0e-5;
     dynGainDb = 0.0;
     cachedFreq = -1.0;
@@ -145,12 +251,60 @@ void EqEngine::BandState::reset()
     cachedSlope = -1;
 }
 
-void EqEngine::prepare (double sampleRate)
+void EqEngine::prepare (double sampleRate, bool allowLinearPhase)
 {
     sr = std::max (8000.0, sampleRate);
     paramSmoothCoeff = std::exp (-1.0 / std::max (1.0, 0.008 * sr)); // ~8 ms click-free smoothing
     setupLufsFilters (sr);
+
+    firAvailable = allowLinearPhase;
+    int maxLatency = HalfbandStage2x::kLatencySamples;
+    if (firAvailable)
+    {
+        fir.prepare (sr);
+        fir.designNow (target);
+        firRequested = target;
+        firDirty = false;
+        maxLatency = std::max (maxLatency, fir.latency());
+        int len = 1;
+        while (len < fir.latency() + 1) len <<= 1;
+        firDelay.assign ((std::size_t) len * 4, 0.0);
+        firDelayMask = len - 1;
+    }
+    spectral.prepare (sr);
+    spectral.setParams (target);
+    spectralWasUsed = SpectralDynamics::isUsed (target);
+    maxLatency += spectral.latency();
+    int dryLen = 64;
+    while (dryLen < maxLatency + 1) dryLen <<= 1;
+    dryDelayL.assign ((std::size_t) dryLen, 0.0);
+    dryDelayR.assign ((std::size_t) dryLen, 0.0);
+    dryDelayMask = dryLen - 1;
     reset();
+}
+
+bool EqEngine::firChanged (const EqParams& a, const EqParams& b)
+{
+    if (a.gainScale != b.gainScale || a.invert != b.invert)
+        return true;
+    for (std::size_t i = 0; i < kMaxBands; ++i)
+    {
+        const auto& x = a.bands[i];
+        const auto& y = b.bands[i];
+        if (x.active != y.active || x.bypass != y.bypass || x.shape != y.shape || x.freqHz != y.freqHz
+            || x.gainDb != y.gainDb || x.q != y.q || x.slopeIdx != y.slopeIdx || x.stereo != y.stereo)
+            return true;
+    }
+    return false;
+}
+
+void EqEngine::finishLinearPhaseDesign()
+{
+    if (! firAvailable)
+        return;
+    fir.designNow (target);
+    firRequested = target;
+    firDirty = false;
 }
 
 void EqEngine::setupLufsFilters (double baseSr)
@@ -173,8 +327,15 @@ void EqEngine::reset()
     soloCachedFreq = -1.0; soloCachedQ = -1.0; soloCachedRate = -1.0; soloCachedShape = BandShape::Bell;
     lastSoloBand = -1;
     osMainL.reset(); osMainR.reset(); osScL.reset(); osScR.reset();
-    dryDelayL.fill (0.0); dryDelayR.fill (0.0);
+    std::fill (dryDelayL.begin(), dryDelayL.end(), 0.0);
+    std::fill (dryDelayR.begin(), dryDelayR.end(), 0.0);
     dryDelayWrite = 0;
+    std::fill (firDelay.begin(), firDelay.end(), 0.0);
+    firDelayWrite = 0;
+    firSatX1[0] = firSatX1[1] = 0.0;
+    if (firAvailable)
+        fir.reset();
+    spectral.reset();
 
     kwInShelfL.reset(); kwInShelfR.reset(); kwInHpL.reset(); kwInHpR.reset();
     kwOutShelfL.reset(); kwOutShelfR.reset(); kwOutHpL.reset(); kwOutHpR.reset();
@@ -205,6 +366,7 @@ void EqEngine::setParams (const EqParams& p, bool snap)
     target.inputGainDb  = (float) clampd (p.inputGainDb, -24.0, 24.0);
     target.outputGainDb = (float) clampd (p.outputGainDb, -24.0, 24.0);
     target.gainScale    = (float) clampd (p.gainScale, 0.0, 2.0);
+    target.tameDb       = (float) clampd (p.tameDb, 0.0, 12.0);
     target.soloBand     = (p.soloBand >= 0 && p.soloBand < kMaxBands) ? p.soloBand : -1;
 
     for (auto& b : target.bands)
@@ -217,24 +379,63 @@ void EqEngine::setParams (const EqParams& p, bool snap)
         b.dynThreshDb = (float) clampd (b.dynThreshDb, -60.0, 0.0);
     }
 
+    if (target.character != lastCharacter)
+    {
+        setupCharacter (target.character);
+        for (auto& b : bands) b.satX1[0] = b.satX1[1] = 0.0;
+    }
+
+    if (target.phaseMode == PhaseMode::LinearPhase && ! firAvailable)
+        target.phaseMode = PhaseMode::ZeroLatency;
+
     if (target.phaseMode != lastPhaseMode)
     {
         lastPhaseMode = target.phaseMode;
         osMainL.reset(); osMainR.reset(); osScL.reset(); osScR.reset();
-        dryDelayL.fill (0.0); dryDelayR.fill (0.0);
+        std::fill (dryDelayL.begin(), dryDelayL.end(), 0.0);
+        std::fill (dryDelayR.begin(), dryDelayR.end(), 0.0);
         dryDelayWrite = 0;
+        std::fill (firDelay.begin(), firDelay.end(), 0.0);
+        if (firAvailable)
+            fir.reset();
         for (auto& b : bands) b.cachedRate = -1.0;
+    }
+
+    spectral.setParams (target);
+    if (const bool used = SpectralDynamics::isUsed (target); used != spectralWasUsed)
+    {
+        spectralWasUsed = used;
+        spectral.reset();
+        std::fill (dryDelayL.begin(), dryDelayL.end(), 0.0);
+        std::fill (dryDelayR.begin(), dryDelayR.end(), 0.0);
     }
 
     if (snap)
     {
         reset();
     }
+
+    // Linear Phase: hand changed static curves to the background designer (lock-free, coalesced)
+    if (target.phaseMode == PhaseMode::LinearPhase && (firDirty || firChanged (target, firRequested)))
+    {
+        firDirty = ! fir.request (target);
+        firRequested = target;
+    }
 }
 
 int EqEngine::latencySamples() const
 {
-    return target.phaseMode == PhaseMode::NaturalPhase ? HalfbandStage2x::kLatencySamples : 0;
+    const int base = target.phaseMode == PhaseMode::LinearPhase ? fir.latency()
+                   : (target.phaseMode == PhaseMode::NaturalPhase ? HalfbandStage2x::kLatencySamples : 0);
+    return base + (spectralWasUsed ? spectral.latency() : 0);
+}
+
+int EqEngine::latencyFor (const EqParams& p, double sampleRate)
+{
+    const double rate = std::max (8000.0, sampleRate);
+    const int base = p.phaseMode == PhaseMode::LinearPhase ? LinearPhaseFir::latencyFor (rate)
+                   : (p.phaseMode == PhaseMode::NaturalPhase ? HalfbandStage2x::kLatencySamples : 0);
+    return base + (SpectralDynamics::isUsed (p) ? SpectralDynamics::latencyFor (rate) : 0);
 }
 
 void EqEngine::updateBandFilter (BandState& bs, const BandParams& bp, double effectiveGainDb, double rate)
@@ -246,6 +447,16 @@ void EqEngine::updateBandFilter (BandState& bs, const BandParams& bp, double eff
     const bool paramChanged = detChanged || std::fabs (effectiveGainDb - bs.cachedGain) > 0.005;
     if (! paramChanged)
         return;
+
+    // The matched design costs a few transcendentals, so audio-rate gain-only moves (dynamic EQ) refresh it
+    // every 4th sample; the smoothed gain moves < 0.1 dB in that time, far below any zipper threshold.
+    const bool matched = (target.phaseMode != PhaseMode::NaturalPhase);
+    if (matched && ! detChanged && bs.coeffHold > 0 && std::fabs (effectiveGainDb - bs.cachedGain) < 0.5)
+    {
+        --bs.coeffHold;
+        return;
+    }
+    bs.coeffHold = 3;
 
     if (shapeOrSlopeChanged)
     {
@@ -274,6 +485,14 @@ void EqEngine::updateBandFilter (BandState& bs, const BandParams& bp, double eff
         bs.detL.setCoeffs (dg, dk, dm0, dm1, dm2);
         bs.detR.setCoeffs (dg, dk, dm0, dm1, dm2);
 
+        // At the centre frequency the SVF's v1 and v2 have equal magnitude and exactly 90 degrees between them,
+        // so y^2 + q^2 is a ripple-free envelope there: no 2f gain ripple (3rd-harmonic fuzz) on bass bands.
+        // Bandpass tap (k*v1) pairs with k*v2; lowpass (v2) and highpass taps pair with v1.
+        // Above ~400 Hz the partner's skirt would leak out-of-band energy into the detector, so it fades out.
+        bs.quadW = clampd ((400.0 - bs.sFreq) / 250.0, 0.0, 1.0);
+        bs.quadFromV2 = (detShape == BandShape::BandPass);
+        bs.quadScale = bs.quadFromV2 ? dk : 1.0;
+
         // Faster ballistics at high frequencies (de-ess/harshness), smoother at bass (no low-end distortion).
         const double logNorm = clampd ((std::log2 (std::max (20.0, bs.sFreq)) - std::log2 (60.0)) / 7.5, 0.0, 1.0);
         const double attMs = 22.0 - 18.0 * logNorm;  // 22 ms @ 60 Hz -> 4 ms @ 10 kHz
@@ -300,7 +519,7 @@ void EqEngine::updateBandFilter (BandState& bs, const BandParams& bp, double eff
         {
             const double secQ = butterworthQ (s, bs.numSvf, bs.useOnePole) * (s == bs.numSvf - 1 ? qScale : 1.0);
             double g, k, m0, m1, m2;
-            designSvfSection (bp.shape, bs.sFreq, 0.0, secQ, rate, g, k, m0, m1, m2);
+            designSection (matched, bp.shape, bs.sFreq, 0.0, secQ, rate, g, k, m0, m1, m2);
             bs.secL[s].setCoeffs (g, k, m0, m1, m2);
             bs.secR[s].setCoeffs (g, k, m0, m1, m2);
         }
@@ -312,10 +531,10 @@ void EqEngine::updateBandFilter (BandState& bs, const BandParams& bp, double eff
         const double halfG = 0.5 * effectiveGainDb; // positive gain tilts bright (+highs, -lows)
         const double shelfQ = clampd (bs.sQ * 0.5, 0.25, 1.5);
         double g, k, m0, m1, m2;
-        designSvfSection (BandShape::LowShelf, bs.sFreq, -halfG, shelfQ, rate, g, k, m0, m1, m2);
+        designSection (matched, BandShape::LowShelf, bs.sFreq, -halfG, shelfQ, rate, g, k, m0, m1, m2);
         bs.secL[0].setCoeffs (g, k, m0, m1, m2);
         bs.secR[0].setCoeffs (g, k, m0, m1, m2);
-        designSvfSection (BandShape::HighShelf, bs.sFreq, halfG, shelfQ, rate, g, k, m0, m1, m2);
+        designSection (matched, BandShape::HighShelf, bs.sFreq, halfG, shelfQ, rate, g, k, m0, m1, m2);
         bs.secL[1].setCoeffs (g, k, m0, m1, m2);
         bs.secR[1].setCoeffs (g, k, m0, m1, m2);
     }
@@ -324,14 +543,14 @@ void EqEngine::updateBandFilter (BandState& bs, const BandParams& bp, double eff
         bs.useOnePole = false;
         bs.numSvf = 1;
         double g, k, m0, m1, m2;
-        designSvfSection (bp.shape, bs.sFreq, effectiveGainDb, bs.sQ, rate, g, k, m0, m1, m2);
+        designSection (matched, bp.shape, bs.sFreq, effectiveGainDb, bs.sQ, rate, g, k, m0, m1, m2);
         bs.secL[0].setCoeffs (g, k, m0, m1, m2);
         bs.secR[0].setCoeffs (g, k, m0, m1, m2);
     }
 }
 
 void EqEngine::processBandsAtRate (double& l, double& r, double scL, double scR, double rate,
-                                   bool hasExtSc, double dynSmooth, double autoBaseAlpha)
+                                   bool hasExtSc, double dynSmooth, double autoBaseAlpha, bool dynamicOnly)
 {
     const double invSign = target.invert ? -1.0 : 1.0;
 
@@ -339,13 +558,28 @@ void EqEngine::processBandsAtRate (double& l, double& r, double scL, double scR,
         const auto& bp = target.bands[(std::size_t) idx];
         auto& bs = bands[(std::size_t) idx];
 
+        // Linear Phase: the static curve lives in the FIR; only bands with dynamics run here, at 0 dB static
+        if (dynamicOnly && (bp.dynSpectral || ! shapeUsesGain (bp.shape)
+                            || (std::fabs (bs.sDynRange) <= 0.02 && std::fabs (bs.dynGainDb) < 1.0e-4)))
+        {
+            bs.dynGainDb = 0.0;
+            return;
+        }
+
         // Dynamic detector (only when shape uses gain and dynRange is non-trivial)
         double dynDelta = 0.0;
-        if (shapeUsesGain (bp.shape) && std::fabs (bs.sDynRange) > 0.02)
+        if (shapeUsesGain (bp.shape) && std::fabs (bs.sDynRange) > 0.02 && ! bp.dynSpectral)
         {
-            const double d0 = procA ? bs.detL.process (detA) : 0.0;
-            const double d1 = procB ? bs.detR.process (detB) : 0.0;
-            const double instSq = (procA && procB) ? 0.5 * (d0 * d0 + d1 * d1) : (procA ? d0 * d0 : d1 * d1);
+            auto detPower = [&bs] (SvfD& det, double x) {
+                const double y = det.process (x);
+                if (bs.quadW <= 0.0)
+                    return y * y;
+                const double q = bs.quadScale * (bs.quadFromV2 ? det.v2 : det.v1);
+                return (y * y + bs.quadW * q * q) / (1.0 + bs.quadW);
+            };
+            const double p0 = procA ? detPower (bs.detL, detA) : 0.0;
+            const double p1 = procB ? detPower (bs.detR, detB) : 0.0;
+            const double instSq = (procA && procB) ? 0.5 * (p0 + p1) : (procA ? p0 : p1);
             const double c = instSq > bs.envSq ? bs.attCoeff : bs.relCoeff;
             bs.envSq = c * bs.envSq + (1.0 - c) * instSq;
 
@@ -374,16 +608,18 @@ void EqEngine::processBandsAtRate (double& l, double& r, double scL, double scR,
             bs.dynGainDb = 0.0;
         }
 
-        const double staticGain = shapeUsesGain (bp.shape) ? (bs.sGain * sGainScale * invSign) : 0.0;
+        const double staticGain = (shapeUsesGain (bp.shape) && ! dynamicOnly) ? (bs.sGain * sGainScale * invSign) : 0.0;
         const double effGain = clampd (staticGain + dynDelta, -30.0, 30.0);
         updateBandFilter (bs, bp, effGain, rate);
 
         const double mix = bs.sBandMix;
+        const bool colour = target.character != Character::Clean && shapeUsesGain (bp.shape) && ! dynamicOnly;
         if (procA)
         {
             double wet = chA;
             if (bs.useOnePole) wet = bs.poleL.process (wet);
             for (int s = 0; s < bs.numSvf; ++s) wet = bs.secL[s].process (wet);
+            if (colour) wet += characterResidual (wet - chA, bs.satX1[0]);
             chA = mix >= 0.9999 ? wet : ((1.0 - mix) * chA + mix * wet);
         }
         if (procB)
@@ -391,6 +627,7 @@ void EqEngine::processBandsAtRate (double& l, double& r, double scL, double scR,
             double wet = chB;
             if (bs.useOnePole) wet = bs.poleR.process (wet);
             for (int s = 0; s < bs.numSvf; ++s) wet = bs.secR[s].process (wet);
+            if (colour) wet += characterResidual (wet - chB, bs.satX1[1]);
             chB = mix >= 0.9999 ? wet : ((1.0 - mix) * chB + mix * wet);
         }
     };
@@ -451,8 +688,10 @@ BlockMeters EqEngine::process (float* left, float* right, std::size_t numSamples
     const double oneMinusC = 1.0 - c;
     const double targetActive = target.bypass ? 0.0 : 1.0;
     const bool naturalPhase = (target.phaseMode == PhaseMode::NaturalPhase);
+    const bool linearPhase = (target.phaseMode == PhaseMode::LinearPhase);
     const double eqRate = naturalPhase ? (2.0 * sr) : sr;
     const int delaySamp = latencySamples();
+    const int firLat = linearPhase ? fir.latency() : 0;
 
     const double dynSmooth = std::exp (-1.0 / std::max (1.0, 0.0026 * eqRate));
     const double autoBaseAlpha = std::exp (-1.0 / std::max (1.0, 2.5 * eqRate));
@@ -549,16 +788,32 @@ BlockMeters EqEngine::process (float* left, float* right, std::size_t numSamples
         {
             dryDelayL[(std::size_t) dryDelayWrite] = rawL;
             dryDelayR[(std::size_t) dryDelayWrite] = rawR;
-            const int rPos = (dryDelayWrite - delaySamp) & 63;
+            const int rPos = (dryDelayWrite - delaySamp) & dryDelayMask;
             alignedRawL = dryDelayL[(std::size_t) rPos];
             alignedRawR = dryDelayR[(std::size_t) rPos];
-            dryDelayWrite = (dryDelayWrite + 1) & 63;
+            dryDelayWrite = (dryDelayWrite + 1) & dryDelayMask;
         }
         const double alignedInL = alignedRawL * inGainLin;
         const double alignedInR = alignedRawR * inGainLin;
 
         double eqL = inL, eqR = inR;
-        if (! naturalPhase)
+        if (linearPhase)
+        {
+            fir.process (eqL, eqR);
+
+            // Line the input & sidechain up with the FIR output for the dynamic stage and Analog Character
+            const auto w = (std::size_t) firDelayWrite * 4;
+            firDelay[w] = inL; firDelay[w + 1] = inR; firDelay[w + 2] = scL; firDelay[w + 3] = scR;
+            const auto rd = (std::size_t) ((firDelayWrite - firLat) & firDelayMask) * 4;
+            firDelayWrite = (firDelayWrite + 1) & firDelayMask;
+            if (target.character != Character::Clean)
+            {
+                eqL += characterResidual (eqL - firDelay[rd], firSatX1[0]);
+                eqR += characterResidual (eqR - firDelay[rd + 1], firSatX1[1]);
+            }
+            processBandsAtRate (eqL, eqR, firDelay[rd + 2], firDelay[rd + 3], sr, hasExtSc, dynSmooth, autoBaseAlpha, true);
+        }
+        else if (! naturalPhase)
         {
             processBandsAtRate (eqL, eqR, scL, scR, eqRate, hasExtSc, dynSmooth, autoBaseAlpha);
         }
@@ -577,6 +832,13 @@ BlockMeters EqEngine::process (float* left, float* right, std::size_t numSamples
             processBandsAtRate (uL1, uR1, sL1, sR1, eqRate, hasExtSc, dynSmooth, autoBaseAlpha);
             eqL = osMainL.downsample (uL0, uL1);
             eqR = osMainR.downsample (uR0, uR1);
+        }
+
+        if (spectralWasUsed)
+        {
+            const bool lin = linearPhase && ! firDelay.empty();
+            const auto rd = (std::size_t) ((firDelayWrite - 1 - firLat) & firDelayMask) * 4;
+            spectral.process (eqL, eqR, lin ? firDelay[rd + 2] : scL, lin ? firDelay[rd + 3] : scR, hasExtSc);
         }
 
         // Track peak live dynamic offset for UI visualization
@@ -666,7 +928,11 @@ BlockMeters EqEngine::process (float* left, float* right, std::size_t numSamples
     meters.outputPeakDb = linToDb (outPeak);
     meters.autoGainDb = (float) autoGainDb;
     for (int b = 0; b < kMaxBands; ++b)
-        meters.bandDynDb[(std::size_t) b] = (float) peakDyn[(std::size_t) b];
+        meters.bandDynDb[(std::size_t) b] = target.bands[(std::size_t) b].dynSpectral && spectralWasUsed
+            ? spectral.takePeakReductionDb (b)
+            : (float) peakDyn[(std::size_t) b];
+    if (spectralWasUsed)
+        meters.tameDb = spectral.takePeakReductionDb (SpectralDynamics::kTameBand);
     return meters;
 }
 
@@ -677,6 +943,16 @@ float EqEngine::bandResponseDb (const BandParams& b, float dynOffsetDb, float ga
         return 0.0f;
 
     const double rate = phaseMode == PhaseMode::NaturalPhase ? (2.0 * std::max (8000.0, sampleRate)) : std::max (8000.0, sampleRate);
+    const bool matched = (phaseMode == PhaseMode::ZeroLatency);
+    const bool analog = (phaseMode == PhaseMode::LinearPhase); // the FIR reproduces the analog prototype exactly
+    auto designSection = [matched, analog] (BandShape shape, double f, double gdb, double q, double fs,
+                                            double& g, double& k, double& m0, double& m1, double& m2) {
+        if (analog) designSvfSection (shape, f, gdb, q, fs, g, k, m0, m1, m2, false);
+        else        justeq::designSection (matched, shape, f, gdb, q, fs, g, k, m0, m1, m2);
+    };
+    auto svfSectionMagSq = [analog] (double g, double k, double m0, double m1, double m2, double f, double fs) {
+        return justeq::svfSectionMagSq (g, k, m0, m1, m2, f, fs, analog);
+    };
     const double invSign = invert ? -1.0 : 1.0;
     const double effGain = shapeUsesGain (b.shape)
         ? clampd (((double) b.gainDb * (double) gainScale * invSign) + (double) dynOffsetDb, -30.0, 30.0)
@@ -691,13 +967,13 @@ float EqEngine::bandResponseDb (const BandParams& b, float dynOffsetDb, float ga
         const bool hasPole = (order % 2 == 1);
         const int nSvf = order / 2;
         if (hasPole)
-            magSq *= onePoleMagSq (b.freqHz, freqHz, rate, isHp);
+            magSq *= onePoleMagSq (b.freqHz, freqHz, rate, isHp, analog);
         const double qScale = clampd ((double) b.q / 0.70710678, 0.4, 8.0);
         for (int s = 0; s < nSvf; ++s)
         {
             const double secQ = butterworthQ (s, nSvf, hasPole) * (s == nSvf - 1 ? qScale : 1.0);
             double g, k, m0, m1, m2;
-            designSvfSection (b.shape, b.freqHz, 0.0, secQ, rate, g, k, m0, m1, m2);
+            designSection (b.shape, b.freqHz, 0.0, secQ, rate, g, k, m0, m1, m2);
             magSq *= svfSectionMagSq (g, k, m0, m1, m2, freqHz, rate);
         }
     }
@@ -706,15 +982,15 @@ float EqEngine::bandResponseDb (const BandParams& b, float dynOffsetDb, float ga
         const double halfG = 0.5 * effGain;
         const double shelfQ = clampd ((double) b.q * 0.5, 0.25, 1.5);
         double g, k, m0, m1, m2;
-        designSvfSection (BandShape::LowShelf, b.freqHz, -halfG, shelfQ, rate, g, k, m0, m1, m2);
+        designSection (BandShape::LowShelf, b.freqHz, -halfG, shelfQ, rate, g, k, m0, m1, m2);
         magSq *= svfSectionMagSq (g, k, m0, m1, m2, freqHz, rate);
-        designSvfSection (BandShape::HighShelf, b.freqHz, halfG, shelfQ, rate, g, k, m0, m1, m2);
+        designSection (BandShape::HighShelf, b.freqHz, halfG, shelfQ, rate, g, k, m0, m1, m2);
         magSq *= svfSectionMagSq (g, k, m0, m1, m2, freqHz, rate);
     }
     else
     {
         double g, k, m0, m1, m2;
-        designSvfSection (b.shape, b.freqHz, effGain, b.q, rate, g, k, m0, m1, m2);
+        designSection (b.shape, b.freqHz, effGain, b.q, rate, g, k, m0, m1, m2);
         magSq *= svfSectionMagSq (g, k, m0, m1, m2, freqHz, rate);
     }
 

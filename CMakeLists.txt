@@ -39,8 +39,12 @@ include(cmake/Packaging.cmake)
 add_library(justeq_core STATIC
     src/core/EqEngine.cpp
     src/core/Analyzer.cpp
-    src/core/AiEngine.cpp)
+    src/core/AiEngine.cpp
+    src/core/LinearPhase.cpp
+    src/core/SpectralDynamics.cpp)
 target_include_directories(justeq_core PUBLIC src/core)
+find_package(Threads REQUIRED)
+target_link_libraries(justeq_core PUBLIC Threads::Threads)
 if(MSVC)
     target_compile_options(justeq_core PRIVATE /W4 /utf-8)
 else()
@@ -60,7 +64,9 @@ set(JUSTEQ_PLUGIN_SOURCES
     src/plugin/ui/Theme.cpp
     src/plugin/ui/Widgets.cpp
     src/plugin/ui/EqCanvas.cpp
-    src/io/UpdateCheck.cpp)
+    src/plugin/ui/MixView.cpp
+    src/io/UpdateCheck.cpp
+    src/io/InstanceShare.cpp)
 
 function(justeq_juce_settings target scope)
     target_compile_definitions(${target} ${scope}
@@ -128,6 +134,12 @@ add_executable(justeq_selftest tools/selftest.cpp)
 target_link_libraries(justeq_selftest PRIVATE justeq_core)
 if(NOT MSVC)
     target_compile_options(justeq_selftest PRIVATE -Wall -Wextra)
+endif()
+
+add_executable(justeq_learn_eval tools/learn_eval.cpp)
+target_link_libraries(justeq_learn_eval PRIVATE justeq_core)
+if(NOT MSVC)
+    target_compile_options(justeq_learn_eval PRIVATE -Wall -Wextra)
 endif()
 
 add_executable(justeq_targets tools/train_targets.cpp)

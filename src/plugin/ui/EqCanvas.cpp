@@ -57,7 +57,7 @@ void EqCanvas::updateTelemetry (const justEqProcessor::Telemetry& t)
     repaint();
 }
 
-void EqCanvas::computeFftInto (const float* samples, int count, std::vector<float>& smoothedDb, bool clearToFloor)
+void EqCanvas::computeFftInto (const float* samples, int count, std::vector<float>& smoothedDb, bool clearToFloor, int decimation)
 {
     constexpr float kSilentFloor = -140.0f;
     if (clearToFloor)
@@ -65,9 +65,27 @@ void EqCanvas::computeFftInto (const float* samples, int count, std::vector<floa
         for (float& v : smoothedDb) v = std::max (kSilentFloor, v - 2.5f);
         return;
     }
-    const int n = std::min (count, kFftSize);
     std::fill (fftScratch.begin(), fftScratch.end(), 0.0f);
-    std::copy_n (samples + (count - n), n, fftScratch.begin());
+    if (decimation <= 1)
+    {
+        const int n = std::min (count, kFftSize);
+        std::copy_n (samples + (count - n), n, fftScratch.begin());
+    }
+    else
+    {
+        // 7-tap triangle (two cascaded 4-sample boxcars): double zeros at fs/4 and fs/2, which are exactly
+        // the frequencies that alias onto 0-300 Hz after 4x decimation. Unity gain at DC.
+        static constexpr float tri[7] { 1.0f, 2.0f, 3.0f, 4.0f, 3.0f, 2.0f, 1.0f };
+        const int start = count - kFftSize * decimation;
+        for (int j = 0; j < kFftSize; ++j)
+        {
+            const int c = start + j * decimation;
+            float acc = 0.0f;
+            for (int t = 0; t < 7; ++t)
+                acc += tri[t] * samples[std::clamp (c - t, 0, count - 1)];
+            fftScratch[(std::size_t) j] = acc * (1.0f / 16.0f);
+        }
+    }
     window.multiplyWithWindowingTable (fftScratch.data(), (std::size_t) kFftSize);
     fft.performFrequencyOnlyForwardTransform (fftScratch.data(), true);
 
@@ -86,9 +104,13 @@ void EqCanvas::pushSpectra (const std::array<float, justEqProcessor::kSpecHistor
                             const std::array<float, justEqProcessor::kSpecHistory>& sc,
                             bool scActive)
 {
+    static_assert (justEqProcessor::kSpecHistory >= kFftSize * kBassDecimation);
     computeFftInto (pre.data(), (int) pre.size(), preSpecDb, false);
     computeFftInto (post.data(), (int) post.size(), postSpecDb, false);
     computeFftInto (sc.data(), (int) sc.size(), scSpecDb, ! scActive);
+    computeFftInto (pre.data(), (int) pre.size(), preBassDb, false, kBassDecimation);
+    computeFftInto (post.data(), (int) post.size(), postBassDb, false, kBassDecimation);
+    computeFftInto (sc.data(), (int) sc.size(), scBassDb, ! scActive, kBassDecimation);
     hasScSpec = scActive;
     repaint();
 }
@@ -226,31 +248,49 @@ void EqCanvas::paint (juce::Graphics& g)
         }
     }
 
-    // 2. Live 4096-pt Pre / Post / External Sidechain Spectra + Collision Haze
+    // 2. Live dual-FFT Pre / Post / External Sidechain Spectra + Collision Haze
     {
         juce::Graphics::ScopedSaveState clipState (g);
         g.reduceClipRegion (plot.toNearestInt());
 
         const int cols = std::clamp ((int) (plot.getWidth() / 3.0f), 96, 320);
-        auto sampleSpec = [&] (const std::vector<float>& spec, float x) -> float {
+        auto peakIn = [&] (const std::vector<float>& spec, float x, float bin) -> float {
             const float halfW = plot.getWidth() / (float) cols * 0.65f;
-            const float f0 = hzFromX (x - halfW);
-            const float f1 = hzFromX (x + halfW);
-            const int b0 = juce::jlimit (1, (int) spec.size() - 1, (int) std::floor (f0 / binHz));
-            const int b1 = juce::jlimit (b0, (int) spec.size() - 1, (int) std::ceil (f1 / binHz));
+            const int b0 = juce::jlimit (1, (int) spec.size() - 1, (int) std::floor (hzFromX (x - halfW) / bin));
+            const int b1 = juce::jlimit (b0, (int) spec.size() - 1, (int) std::ceil (hzFromX (x + halfW) / bin));
             float pk = -140.0f;
             for (int b = b0; b <= b1; ++b)
                 pk = std::max (pk, spec[(std::size_t) b]);
+            return pk;
+        };
+        // Bass FFT below 250 Hz, full-rate FFT above 350 Hz, log-frequency crossfade in between
+        auto sampleSpec = [&] (const std::vector<float>& spec, const std::vector<float>& bass, float x) -> float {
+            const float fc = hzFromX (x);
+            const float t = juce::jlimit (0.0f, 1.0f, std::log2 (fc / 250.0f) / std::log2 (350.0f / 250.0f));
+            const float pk = t >= 1.0f ? peakIn (spec, x, binHz)
+                           : t <= 0.0f ? peakIn (bass, x, binHz / (float) kBassDecimation)
+                           : (1.0f - t) * peakIn (bass, x, binHz / (float) kBassDecimation) + t * peakIn (spec, x, binHz);
             if (pk <= -135.0f)
                 return -140.0f;
-            const float fc = hzFromX (x);
-            const float tilted = pk + tilt * std::log2 (std::max (20.0f, fc) / 1000.0f);
-            return tilted;
+            return pk + tilt * std::log2 (std::max (20.0f, fc) / 1000.0f);
         };
 
         auto specY = [&plot] (float db) {
             const float norm = juce::jlimit (0.0f, 1.0f, (db - kSpecFloorDb) / (kSpecCeilDb - kSpecFloorDb));
             return plot.getBottom() - norm * plot.getHeight();
+        };
+
+        // Another justEq instance as the Smart Unmask target: draw its shared 1/3-octave spectrum like a
+        // sidechain. Band energy -> per-FFT-bin display level: -10 log10(bins per band / 3) plus peak headroom.
+        const bool showPeer = ! hasScSpec && tel.peerActive;
+        const bool showSc = hasScSpec || showPeer;
+        auto peerDisplayDb = [&] (float hz) {
+            const float pos = juce::jlimit (0.0f, (float) justeq::kThirdOctBands - 1.001f, 3.0f * std::log2 (hz / 20.0f));
+            const int i0 = (int) pos;
+            const float t = pos - (float) i0;
+            const float db = (1.0f - t) * tel.peerBandDb[(std::size_t) i0] + t * tel.peerBandDb[(std::size_t) i0 + 1];
+            const float binsPerBand = std::max (1.0f, 0.2316f * hz / binHz);
+            return db - 10.0f * std::log10 (binsPerBand / 3.0f) + 2.0f + tilt * std::log2 (std::max (20.0f, hz) / 1000.0f);
         };
 
         std::vector<float> colX ((std::size_t) cols + 1);
@@ -261,9 +301,10 @@ void EqCanvas::paint (juce::Graphics& g)
         {
             const float x = plot.getX() + plot.getWidth() * (float) i / (float) cols;
             colX[(std::size_t) i] = x;
-            preD[(std::size_t) i] = sampleSpec (preSpecDb, x);
-            const float pd = sampleSpec (postSpecDb, x);
-            scD[(std::size_t) i] = hasScSpec ? sampleSpec (scSpecDb, x) : (kSpecFloorDb - 12.0f);
+            preD[(std::size_t) i] = sampleSpec (preSpecDb, preBassDb, x);
+            const float pd = sampleSpec (postSpecDb, postBassDb, x);
+            scD[(std::size_t) i] = hasScSpec ? sampleSpec (scSpecDb, scBassDb, x)
+                                 : showPeer ? peerDisplayDb (hzFromX (x)) : (kSpecFloorDb - 12.0f);
             preY[(std::size_t) i]  = specY (preD[(std::size_t) i]);
             postY[(std::size_t) i] = specY (pd);
             scY[(std::size_t) i]   = specY (scD[(std::size_t) i]);
@@ -277,10 +318,10 @@ void EqCanvas::paint (juce::Graphics& g)
         };
         smooth3 (preY);
         smooth3 (postY);
-        if (hasScSpec) smooth3 (scY);
+        if (showSc) smooth3 (scY);
 
-        // Masking collision vertical haze (when Ext SC overlaps Main strongly)
-        if (hasScSpec)
+        // Masking collision vertical haze (when Ext SC or the target instance overlaps Main strongly)
+        if (showSc)
         {
             const float colW = plot.getWidth() / (float) cols + 1.0f;
             for (int i = 0; i <= cols; ++i)
@@ -336,10 +377,20 @@ void EqCanvas::paint (juce::Graphics& g)
         g.setColour (Palette::text.withAlpha (0.34f));
         g.strokePath (postStroke, juce::PathStrokeType (1.0f));
 
-        if (hasScSpec)
+        if (showSc)
         {
             g.setColour (Palette::scLine.withAlpha (0.58f));
-            g.strokePath (scStroke, juce::PathStrokeType (1.15f));
+            if (showPeer)
+            {
+                juce::Path dashed;
+                const float dashes[] { 5.0f, 3.0f };
+                juce::PathStrokeType (1.15f).createDashedStroke (dashed, scStroke, dashes, 2);
+                g.fillPath (dashed);
+            }
+            else
+            {
+                g.strokePath (scStroke, juce::PathStrokeType (1.15f));
+            }
         }
 
         // 3. Selected band translucent fill + Combined static & dynamic EQ curves
@@ -561,6 +612,11 @@ void EqCanvas::paint (juce::Graphics& g)
         else if (hasScSpec)
         {
             rightTag = "EXT SC  COLLISION";
+            tagCol = Palette::collision;
+        }
+        else if (tel.peerActive)
+        {
+            rightTag = "UNMASK TARGET  COLLISION";
             tagCol = Palette::collision;
         }
         if (rightTag.isNotEmpty())

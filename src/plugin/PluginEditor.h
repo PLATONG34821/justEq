@@ -2,6 +2,7 @@
 
 #include "PluginProcessor.h"
 #include "ui/EqCanvas.h"
+#include "ui/MixView.h"
 #include "ui/Theme.h"
 #include "ui/Widgets.h"
 #include "../io/UpdateCheck.h"
@@ -14,7 +15,7 @@
 /** The plug-in window (940 x 580). Shared dark-glass visual language with justStem & justComp:
       top bar   Presets, Undo/Redo, A/B, A>B | "justEq" | Learn, Auto-Gain, Bypass
       readout   INPUT / OUTPUT LUFS, PHASE mode | one-click Warning fix or Update notice
-      hero      Full-width interactive EQ + 4096-pt Pre/Post/Ext-SC spectrum & collision canvas
+      hero      Full-width interactive EQ + dual-FFT Pre/Post/Ext-SC spectrum & collision canvas
       tabs      Band | AI | Output   +   active band selector chips & + Add Band
       card      Band inspector / AI Smart Learn & Match Reference / Output & Display controls */
 class justEqEditor final : public juce::AudioProcessorEditor,
@@ -29,7 +30,7 @@ public:
     void resized() override;
 
     /** Programmatic tab/band selection (also used by uitest for deterministic screenshots). */
-    enum class Page { Band, Ai, Output };
+    enum class Page { Band, Ai, Output, Mix };
     void showPage (Page);
     void selectBand (int bandIdx);
 
@@ -42,6 +43,8 @@ private:
     juce::String learnButtonText() const;
     void showPresetMenu();
     void chooseReference();
+    void showUnmaskTargetMenu();
+    juce::String unmaskTargetText() const;
     void setupPill (justeq::ui::PillButton&, const juce::String& name, const juce::String& tooltip, juce::Colour onColour);
     void setupToggle (juce::ToggleButton&, const char* paramId, const juce::String& tooltip,
                       std::unique_ptr<juce::ButtonParameterAttachment>&);
@@ -79,7 +82,7 @@ private:
     std::array<float, justEqProcessor::kSpecHistory> preHist {}, postHist {}, scHist {};
 
     // Page tabs + active band strip
-    std::array<std::unique_ptr<justeq::ui::TabButton>, 3> pageTabs;
+    std::array<std::unique_ptr<justeq::ui::TabButton>, 4> pageTabs;
     std::array<std::unique_ptr<justeq::ui::PillButton>, justeq::kMaxBands> bandChips;
     justeq::ui::PillButton addBandChip { {}, justeq::ui::icons::plus() };
 
@@ -88,20 +91,26 @@ private:
     std::unique_ptr<justeq::ui::ChoiceMenu> shapeMenu, stereoMenu, slopeMenu;
     justeq::ui::PillButton soloBandButton { "Solo", justeq::ui::icons::headphones() };
     justeq::ui::PillButton deleteBandButton { {}, justeq::ui::icons::trash() };
-    juce::ToggleButton bandExtScToggle { "Ext SC" }, bandDynAutoToggle { "Auto" }, bandBypassToggle { "Bypass" };
-    std::unique_ptr<juce::ButtonParameterAttachment> bandExtScAtt, bandDynAutoAtt, bandBypassAtt;
+    juce::ToggleButton bandExtScToggle { "Ext SC" }, bandDynAutoToggle { "Auto" }, bandBypassToggle { "Bypass" },
+                       bandSpectralToggle { "Spectral" };
+    std::unique_ptr<juce::ButtonParameterAttachment> bandExtScAtt, bandDynAutoAtt, bandBypassAtt, bandSpectralAtt;
     std::unique_ptr<justeq::ui::Knob> kFreq, kGain, kQ, kDynRange, kDynThresh;
+
+    // Mix page
+    justeq::ui::MixView mixView;
+    int mixTick = 0;
 
     // AI page controls
     std::unique_ptr<justeq::ui::ChoiceMenu> profileMenu;
     justeq::ui::PillButton matchButton { "Match Reference" };
+    justeq::ui::PillButton unmaskTargetButton;
     std::unique_ptr<justeq::ui::Knob> kIntensity;
 
     // Output page controls
-    std::unique_ptr<justeq::ui::ChoiceMenu> phaseMenu, listenMenu, tiltMenu, rangeMenu;
+    std::unique_ptr<justeq::ui::ChoiceMenu> phaseMenu, listenMenu, tiltMenu, rangeMenu, characterMenu;
     juce::ToggleButton invertToggle { "Invert" };
     std::unique_ptr<juce::ButtonParameterAttachment> invertAttachment;
-    std::unique_ptr<justeq::ui::Knob> kInputGain, kOutputGain, kGainScale;
+    std::unique_ptr<justeq::ui::Knob> kInputGain, kOutputGain, kGainScale, kTame;
 
     justEqProcessor::Telemetry lastTel {};
     juce::TooltipWindow tooltips { this, 650 };

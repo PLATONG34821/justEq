@@ -1,0 +1,344 @@
+#include "LinearPhase.h"
+#include "EqEngine.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+
+namespace justeq
+{
+namespace
+{
+constexpr int kLL = 0, kLR = 1, kRL = 2, kRR = 3;
+
+double besselI0 (double x)
+{
+    double sum = 1.0, term = 1.0;
+    const double x2 = 0.25 * x * x;
+    for (int k = 1; k < 64; ++k)
+    {
+        term *= x2 / (double) (k * k);
+        sum += term;
+        if (term < 1.0e-16 * sum) break;
+    }
+    return sum;
+}
+
+int log2Int (int n)
+{
+    int o = 0;
+    while ((1 << o) < n) ++o;
+    return o;
+}
+} // namespace
+
+LinearPhaseFir::~LinearPhaseFir()
+{
+    stopWorker();
+}
+
+int LinearPhaseFir::tapsFor (double sampleRate)
+{
+    // ~340 ms of filter at every rate: 2.9 Hz bins at 44.1 / 48 kHz, enough for steep low cuts.
+    return sampleRate <= 50000.0 ? 16384 : (sampleRate <= 100000.0 ? 32768 : 65536);
+}
+
+void LinearPhaseFir::stopWorker()
+{
+    if (worker.joinable())
+    {
+        {
+            const std::lock_guard<std::mutex> lk (requestLock);
+            quit.store (true);
+        }
+        wake.notify_all();
+        worker.join();
+    }
+    quit.store (false);
+}
+
+void LinearPhaseFir::prepare (double sampleRate)
+{
+    stopWorker();
+    sr = std::max (8000.0, sampleRate);
+    taps = tapsFor (sr);
+    parts = taps / kBlock;
+    blockFft.init (log2Int (2 * kBlock));
+    designFft.init (log2Int (taps));
+
+    const auto bins = (std::size_t) (kBlock + 1);
+    for (int c = 0; c < 2; ++c)
+    {
+        inPrev[(std::size_t) c].assign ((std::size_t) kBlock, 0.0);
+        inCur[(std::size_t) c].assign ((std::size_t) kBlock, 0.0);
+        outCur[(std::size_t) c].assign ((std::size_t) kBlock, 0.0);
+        outFade[(std::size_t) c].assign ((std::size_t) kBlock, 0.0);
+        fdl[(std::size_t) c].assign ((std::size_t) parts * bins, {});
+    }
+    scratch.assign ((std::size_t) (2 * kBlock), {});
+    accA.assign (bins, {});
+    accB.assign (bins, {});
+    for (auto& s : slots)
+        for (auto& h : s.h)
+            h.assign ((std::size_t) parts * bins, {});
+
+    pending = std::make_unique<EqParams>();
+    active.store (0);
+    ready.store (-1);
+    fading.store (false);
+    requested.store (0);
+    designed.store (0);
+    installed.store (0);
+    designNow (EqParams {});
+    reset();
+    worker = std::thread ([this] { workerLoop(); });
+}
+
+void LinearPhaseFir::reset()
+{
+    for (int c = 0; c < 2; ++c)
+    {
+        std::fill (inPrev[(std::size_t) c].begin(), inPrev[(std::size_t) c].end(), 0.0);
+        std::fill (inCur[(std::size_t) c].begin(), inCur[(std::size_t) c].end(), 0.0);
+        std::fill (outCur[(std::size_t) c].begin(), outCur[(std::size_t) c].end(), 0.0);
+        std::fill (fdl[(std::size_t) c].begin(), fdl[(std::size_t) c].end(), std::complex<double> {});
+    }
+    pos = 0;
+    fdlHead = 0;
+    if (fading.load())
+    {
+        fading.store (false);
+        installed.store (slotVersion[(std::size_t) active.load()]);
+    }
+}
+
+bool LinearPhaseFir::request (const EqParams& p)
+{
+    if (pending == nullptr)
+        return false;
+    std::unique_lock<std::mutex> lk (requestLock, std::try_to_lock);
+    if (! lk.owns_lock())
+        return false; // the designer is copying the previous request; try again next block
+    *pending = p;
+    requested.fetch_add (1);
+    lk.unlock();
+    wake.notify_one();
+    return true;
+}
+
+void LinearPhaseFir::designNow (const EqParams& p)
+{
+    unsigned v = 0;
+    {
+        const std::lock_guard<std::mutex> lk (requestLock);
+        *pending = p;
+        v = requested.fetch_add (1) + 1;
+    }
+    const int a = active.load();
+    design (p, slots[(std::size_t) a]);
+    slotVersion[(std::size_t) a] = v;
+    ready.store (-1);
+    fading.store (false);
+    designed.store (v);
+    installed.store (v);
+}
+
+bool LinearPhaseFir::isSettled() const
+{
+    return installed.load() == requested.load() && ! fading.load() && ready.load() < 0;
+}
+
+void LinearPhaseFir::workerLoop()
+{
+    while (! quit.load())
+    {
+        EqParams p;
+        unsigned v = 0;
+        {
+            std::unique_lock<std::mutex> lk (requestLock);
+            wake.wait_for (lk, std::chrono::milliseconds (50), [this] {
+                return quit.load() || (requested.load() != designed.load() && ready.load() < 0 && ! fading.load());
+            });
+            if (quit.load())
+                break;
+            if (requested.load() == designed.load() || ready.load() >= 0 || fading.load())
+                continue;
+            p = *pending;
+            v = requested.load();
+        }
+
+        const int s = 1 - active.load (std::memory_order_acquire);
+        design (p, slots[(std::size_t) s]);
+        if (v != requested.load())
+            continue; // superseded while designing (or replaced by designNow): design the newest instead
+        slotVersion[(std::size_t) s] = v;
+        designed.store (v);
+        ready.store (s, std::memory_order_release);
+    }
+}
+
+void LinearPhaseFir::design (const EqParams& p, Slot& out)
+{
+    const int half = taps / 2;
+    const auto nb = (std::size_t) (half + 1);
+
+    // Zero-phase magnitude per placement group, from each band's exact analog prototype
+    std::vector<double> gSt (nb, 1.0), gL (nb, 1.0), gR (nb, 1.0), gM (nb, 1.0), gS (nb, 1.0);
+    bool cross = false;
+    for (const auto& b : p.bands)
+    {
+        if (! b.active || b.bypass || b.shape == BandShape::AllPass)
+            continue;
+        auto& g = b.stereo == BandStereo::Left ? gL : b.stereo == BandStereo::Right ? gR
+                : b.stereo == BandStereo::Mid ? gM : b.stereo == BandStereo::Side ? gS : gSt;
+        cross = cross || b.stereo == BandStereo::Mid || b.stereo == BandStereo::Side;
+        for (std::size_t k = 0; k < nb; ++k)
+        {
+            const double f = std::max (1.0, (double) k * sr / (double) taps);
+            g[k] *= std::pow (10.0, 0.05 * EqEngine::bandResponseDb (b, 0.0f, p.gainScale, p.invert, f, sr, PhaseMode::LinearPhase));
+        }
+    }
+
+    std::vector<double> resp[4];
+    for (auto& r : resp) r.assign (nb, 0.0);
+    for (std::size_t k = 0; k < nb; ++k)
+    {
+        const double a = cross ? 0.5 * (gM[k] + gS[k]) : 1.0;
+        const double c = cross ? 0.5 * (gM[k] - gS[k]) : 0.0;
+        resp[kLL][k] = a * gSt[k] * gL[k];
+        resp[kLR][k] = c * gSt[k] * gR[k];
+        resp[kRL][k] = c * gSt[k] * gL[k];
+        resp[kRR][k] = a * gSt[k] * gR[k];
+    }
+
+    constexpr double beta = 8.0;
+    const double invI0 = 1.0 / besselI0 (beta);
+    std::vector<std::complex<double>> buf ((std::size_t) taps), part ((std::size_t) (2 * kBlock));
+    std::vector<double> h ((std::size_t) taps);
+    const auto bins = (std::size_t) (kBlock + 1);
+
+    for (int f = 0; f < 4; ++f)
+    {
+        auto& dst = out.h[(std::size_t) f];
+        if (! cross && (f == kLR || f == kRL))
+        {
+            std::fill (dst.begin(), dst.end(), std::complex<double> {});
+            continue;
+        }
+        // Real, even spectrum -> real zero-phase impulse; centre it at taps/2 and window it
+        for (std::size_t k = 0; k < nb; ++k)
+            buf[k] = resp[f][k];
+        for (std::size_t k = 1; k < (std::size_t) half; ++k)
+            buf[(std::size_t) taps - k] = resp[f][k];
+        designFft.inverse (buf.data());
+        for (int n = 0; n < taps; ++n)
+        {
+            const double x = (double) (n - half) / (double) half;
+            const double w = n == 0 ? 0.0 : besselI0 (beta * std::sqrt (std::max (0.0, 1.0 - x * x))) * invI0;
+            h[(std::size_t) n] = buf[(std::size_t) ((n - half + taps) % taps)].real() * w;
+        }
+        // Partition into kBlock-tap pieces, each zero-padded to 2 * kBlock for overlap-save
+        for (int pi = 0; pi < parts; ++pi)
+        {
+            std::fill (part.begin(), part.end(), std::complex<double> {});
+            for (int i = 0; i < kBlock; ++i)
+                part[(std::size_t) i] = h[(std::size_t) (pi * kBlock + i)];
+            blockFft.forward (part.data());
+            std::copy_n (part.begin(), bins, dst.begin() + (std::ptrdiff_t) ((std::size_t) pi * bins));
+        }
+    }
+    out.cross = cross;
+}
+
+void LinearPhaseFir::accumulate (const Slot& s, int filter, int input, std::complex<double>* acc) const noexcept
+{
+    const auto bins = (std::size_t) (kBlock + 1);
+    const auto& x = fdl[(std::size_t) input];
+    const auto& h = s.h[(std::size_t) filter];
+    for (int p = 0; p < parts; ++p)
+    {
+        const auto* xp = x.data() + (std::size_t) ((fdlHead - p + parts) % parts) * bins;
+        const auto* hp = h.data() + (std::size_t) p * bins;
+        for (std::size_t k = 0; k < bins; ++k)
+            acc[k] += xp[k] * hp[k];
+    }
+}
+
+void LinearPhaseFir::processBlock() noexcept
+{
+    const auto bins = (std::size_t) (kBlock + 1);
+    if (! fading.load (std::memory_order_relaxed) && ready.load (std::memory_order_acquire) >= 0)
+    {
+        fadeFrom = active.load();
+        fading.store (true);
+        active.store (ready.load());
+        ready.store (-1);
+        fadeBlock = 0;
+    }
+
+    for (int c = 0; c < 2; ++c)
+    {
+        for (int i = 0; i < kBlock; ++i)
+        {
+            scratch[(std::size_t) i] = inPrev[(std::size_t) c][(std::size_t) i];
+            scratch[(std::size_t) (kBlock + i)] = inCur[(std::size_t) c][(std::size_t) i];
+        }
+        blockFft.forward (scratch.data());
+        std::copy_n (scratch.begin(), bins, fdl[(std::size_t) c].begin() + (std::ptrdiff_t) ((std::size_t) fdlHead * bins));
+        std::swap (inPrev[(std::size_t) c], inCur[(std::size_t) c]);
+    }
+
+    auto render = [&] (const Slot& s, int outCh, std::vector<std::complex<double>>& acc, std::vector<double>& dst) {
+        std::fill (acc.begin(), acc.end(), std::complex<double> {});
+        accumulate (s, outCh == 0 ? kLL : kRR, outCh, acc.data());
+        if (s.cross)
+            accumulate (s, outCh == 0 ? kLR : kRL, 1 - outCh, acc.data());
+        for (std::size_t k = 0; k < bins; ++k)
+            scratch[k] = acc[k];
+        for (std::size_t k = 1; k < (std::size_t) kBlock; ++k)
+            scratch[(std::size_t) (2 * kBlock) - k] = std::conj (acc[k]);
+        blockFft.inverse (scratch.data());
+        for (int i = 0; i < kBlock; ++i)
+            dst[(std::size_t) i] = scratch[(std::size_t) (kBlock + i)].real();
+    };
+
+    const bool isFading = fading.load (std::memory_order_relaxed);
+    for (int c = 0; c < 2; ++c)
+    {
+        render (slots[(std::size_t) active.load()], c, accA, outCur[(std::size_t) c]);
+        if (isFading)
+        {
+            render (slots[(std::size_t) fadeFrom], c, accB, outFade[(std::size_t) c]);
+            const double total = (double) (fadeBlocks * kBlock);
+            for (int i = 0; i < kBlock; ++i)
+            {
+                const double t = (double) (fadeBlock * kBlock + i + 1) / total;
+                outCur[(std::size_t) c][(std::size_t) i] = t * outCur[(std::size_t) c][(std::size_t) i]
+                                                         + (1.0 - t) * outFade[(std::size_t) c][(std::size_t) i];
+            }
+        }
+    }
+
+    fdlHead = (fdlHead + 1) % parts;
+    if (isFading && ++fadeBlock >= fadeBlocks)
+    {
+        installed.store (slotVersion[(std::size_t) active.load()]);
+        fading.store (false);
+        wake.notify_one();
+    }
+}
+
+void LinearPhaseFir::process (double& l, double& r) noexcept
+{
+    inCur[0][(std::size_t) pos] = l;
+    inCur[1][(std::size_t) pos] = r;
+    l = outCur[0][(std::size_t) pos];
+    r = outCur[1][(std::size_t) pos];
+    if (++pos == kBlock)
+    {
+        processBlock();
+        pos = 0;
+    }
+}
+} // namespace justeq

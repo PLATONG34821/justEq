@@ -1,12 +1,31 @@
 #include "AiEngine.h"
+#include "CurveModel.h"
+#include "CurveModelWeights.h"
 #include "ModelWeights.h"
 #include "TargetCurves.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <sstream>
 #include <vector>
+
+namespace justeq::curve
+{
+namespace
+{
+std::atomic<const Weights*> overrideWeights { nullptr };
+}
+
+const Weights& trained() { return kTrainedWeights; }
+void setOverride (const Weights* w) { overrideWeights.store (w, std::memory_order_release); }
+const Weights& active()
+{
+    const Weights* o = overrideWeights.load (std::memory_order_acquire);
+    return o != nullptr ? *o : kTrainedWeights;
+}
+} // namespace justeq::curve
 
 namespace justeq
 {
@@ -40,10 +59,11 @@ std::array<float, kThirdOctBands> corridorError (const SpectralProfile& spec, in
     {
         if (spec.bandAbsDb[b] < -72.0f) continue;
         const float rel = spec.bandRelDb[b];
-        if (rel > cor.p75[b] + 0.8f)
-            err[b] = -(rel - cor.p75[b]) * 0.65f; // gentle cut back toward corridor ceiling
-        else if (rel < cor.p25[b] - 0.8f && cor.p50[b] > -18.0f)
-            err[b] = (cor.p25[b] - rel) * 0.50f;  // gentle boost only where source naturally lives
+        const auto& t = AiEngine::tuning();
+        if (rel > cor.p75[b] + t.corridorMarginDb)
+            err[b] = -(rel - cor.p75[b]) * t.cutFactor;   // gentle cut back toward corridor ceiling
+        else if (rel < cor.p25[b] - t.corridorMarginDb && cor.p50[b] > -18.0f)
+            err[b] = (cor.p25[b] - rel) * t.boostFactor;  // gentle boost only where source naturally lives
     }
     // Light 3-tap smoothing so macro bands target smooth musical regions
     std::array<float, kThirdOctBands> sm {};
@@ -60,6 +80,34 @@ float meanAbsCorridorErr (const SpectralProfile& spec, int cls)
     for (std::size_t b = 5; b <= 27; ++b)
         if (std::fabs (err[b]) > 0.05f) { sum += std::fabs (err[b]); ++cnt; }
     return cnt > 0 ? sum / (float) cnt : 0.0f;
+}
+
+std::array<float, kThirdOctBands> targetCurveError (const SpectralProfile& spec, int cls)
+{
+    if (curve::active().valid)
+    {
+        auto err = curve::predictCorrection (spec, curve::groupForClass (cls));
+        const float dz = AiEngine::tuning().curveDeadzoneDb;
+        const float scale = AiEngine::tuning().curveScale;
+        for (float& e : err)
+        {
+            const float mag = std::fabs (e);
+            e = mag <= dz ? 0.0f : (e > 0.0f ? (mag - dz) : -(mag - dz)) * scale;
+        }
+        return err;
+    }
+    return corridorError (spec, cls);
+}
+
+float rmsTargetErr (const SpectralProfile& spec, int cls)
+{
+    if (! curve::active().valid)
+        return meanAbsCorridorErr (spec, cls);
+    const auto err = targetCurveError (spec, cls);
+    double sq = 0.0;
+    for (std::size_t b = 5; b <= 27; ++b)
+        sq += (double) err[b] * (double) err[b];
+    return (float) std::sqrt (sq / 23.0);
 }
 
 // Evaluate combined static response (dB) of `bands` at each of the 31 ISO 1/3-oct frequencies.
@@ -82,13 +130,167 @@ std::array<float, kThirdOctBands> evalBandsAtThirdOct (const std::array<BandPara
     return resp;
 }
 
+// Levenberg-Marquardt polish of the greedy fit (as in AutoEq / Nercessian 2020: optimise the spectral
+// log-magnitude error directly, not the parameters). Jointly refines (log f, gain, log Q) of every static
+// gain band in [first, last); dynamic and cut bands stay fixed. Above 10 kHz the target is smoothed and
+// down-weighted so bands are never spent chasing comb-filter notches.
+void refineBandsLevenbergMarquardt (std::array<BandParams, kMaxBands>& bands, int first, int last,
+                                    const std::array<float, kThirdOctBands>& targetDelta,
+                                    float maxCutDb, float maxBoostDb, bool includeDyn)
+{
+    constexpr std::size_t lo = 4, hi = 29;
+    std::array<float, kThirdOctBands> target = targetDelta, weight {};
+    for (std::size_t b = lo; b <= hi; ++b)
+    {
+        weight[b] = kThirdOctHz[b] > 10000.0f ? 0.5f : 1.0f;
+        if (kThirdOctHz[b] > 10000.0f)
+            target[b] = (targetDelta[b - 1] + targetDelta[b] + targetDelta[std::min<std::size_t> (b + 1, hi)]) / 3.0f;
+    }
+
+    struct Var { int band; int what; }; // what: 0 = log2 freq, 1 = gain, 2 = log2 Q
+    std::vector<Var> vars;
+    for (int i = first; i < last; ++i)
+    {
+        const auto& b = bands[(std::size_t) i];
+        if (! b.active || ! shapeUsesGain (b.shape) || std::fabs (b.dynRangeDb) > 0.1f) continue;
+        vars.push_back ({ i, 0 });
+        vars.push_back ({ i, 1 });
+        if (b.shape == BandShape::Bell) vars.push_back ({ i, 2 });
+    }
+    const int nv = (int) vars.size();
+    if (nv == 0) return;
+
+    auto getVar = [&] (const Var& v) {
+        const auto& b = bands[(std::size_t) v.band];
+        return v.what == 0 ? std::log2 (b.freqHz) : (v.what == 1 ? b.gainDb : std::log2 (b.q));
+    };
+    auto setVar = [&] (const Var& v, float x) {
+        auto& b = bands[(std::size_t) v.band];
+        if (v.what == 0)
+        {
+            const bool shelf = b.shape == BandShape::LowShelf || b.shape == BandShape::HighShelf;
+            b.freqHz = std::exp2 (clampf (x, std::log2 (shelf ? 40.0f : 30.0f), std::log2 (shelf ? 14000.0f : 16000.0f)));
+        }
+        else if (v.what == 1) b.gainDb = clampf (x, -maxCutDb, maxBoostDb);
+        else                  b.q = std::exp2 (clampf (x, std::log2 (0.35f), std::log2 (4.0f)));
+    };
+    auto residuals = [&] (std::array<float, kThirdOctBands>& r) {
+        const auto resp = evalBandsAtThirdOct (bands, includeDyn);
+        float cost = 0.0f;
+        for (std::size_t b = lo; b <= hi; ++b)
+        {
+            r[b] = weight[b] * (resp[b] - target[b]);
+            cost += r[b] * r[b];
+        }
+        return cost;
+    };
+
+    std::array<float, kThirdOctBands> r {}, rTry {};
+    float cost = residuals (r);
+    float lambda = 1.0e-2f;
+    constexpr int m = (int) (hi - lo + 1);
+    std::vector<double> J ((std::size_t) (m * nv)), A ((std::size_t) (nv * nv)), g ((std::size_t) nv), delta ((std::size_t) nv);
+    std::vector<float> x0 ((std::size_t) nv);
+
+    for (int iter = 0; iter < 40 && cost > 1.0e-4f; ++iter)
+    {
+        for (int j = 0; j < nv; ++j)
+        {
+            const float x = getVar (vars[(std::size_t) j]);
+            const float h = vars[(std::size_t) j].what == 1 ? 0.05f : 0.01f;
+            setVar (vars[(std::size_t) j], x + h);
+            residuals (rTry);
+            setVar (vars[(std::size_t) j], x);
+            for (int i = 0; i < m; ++i)
+                J[(std::size_t) (i * nv + j)] = (rTry[lo + (std::size_t) i] - r[lo + (std::size_t) i]) / h;
+        }
+        for (int a = 0; a < nv; ++a)
+        {
+            g[(std::size_t) a] = 0.0;
+            for (int i = 0; i < m; ++i) g[(std::size_t) a] += J[(std::size_t) (i * nv + a)] * r[lo + (std::size_t) i];
+            for (int b = 0; b < nv; ++b)
+            {
+                double acc = 0.0;
+                for (int i = 0; i < m; ++i) acc += J[(std::size_t) (i * nv + a)] * J[(std::size_t) (i * nv + b)];
+                A[(std::size_t) (a * nv + b)] = acc;
+            }
+        }
+        for (int j = 0; j < nv; ++j) x0[(std::size_t) j] = getVar (vars[(std::size_t) j]);
+
+        bool improved = false;
+        for (int tries = 0; tries < 6 && ! improved; ++tries)
+        {
+            // Solve (A + lambda diag(A)) delta = -g by Gaussian elimination with partial pivoting
+            std::vector<double> M = A, rhs ((std::size_t) nv);
+            for (int a = 0; a < nv; ++a)
+            {
+                M[(std::size_t) (a * nv + a)] += lambda * std::max (1.0e-6, A[(std::size_t) (a * nv + a)]);
+                rhs[(std::size_t) a] = -g[(std::size_t) a];
+            }
+            bool singular = false;
+            for (int c = 0; c < nv && ! singular; ++c)
+            {
+                int piv = c;
+                for (int row = c + 1; row < nv; ++row)
+                    if (std::fabs (M[(std::size_t) (row * nv + c)]) > std::fabs (M[(std::size_t) (piv * nv + c)])) piv = row;
+                if (std::fabs (M[(std::size_t) (piv * nv + c)]) < 1.0e-12) { singular = true; break; }
+                if (piv != c)
+                {
+                    for (int k = 0; k < nv; ++k) std::swap (M[(std::size_t) (c * nv + k)], M[(std::size_t) (piv * nv + k)]);
+                    std::swap (rhs[(std::size_t) c], rhs[(std::size_t) piv]);
+                }
+                for (int row = c + 1; row < nv; ++row)
+                {
+                    const double f = M[(std::size_t) (row * nv + c)] / M[(std::size_t) (c * nv + c)];
+                    for (int k = c; k < nv; ++k) M[(std::size_t) (row * nv + k)] -= f * M[(std::size_t) (c * nv + k)];
+                    rhs[(std::size_t) row] -= f * rhs[(std::size_t) c];
+                }
+            }
+            if (! singular)
+                for (int c = nv - 1; c >= 0; --c)
+                {
+                    double acc = rhs[(std::size_t) c];
+                    for (int k = c + 1; k < nv; ++k) acc -= M[(std::size_t) (c * nv + k)] * delta[(std::size_t) k];
+                    delta[(std::size_t) c] = acc / M[(std::size_t) (c * nv + c)];
+                }
+
+            if (! singular)
+            {
+                for (int j = 0; j < nv; ++j) setVar (vars[(std::size_t) j], x0[(std::size_t) j] + (float) delta[(std::size_t) j]);
+                const float newCost = residuals (rTry);
+                if (newCost < cost)
+                {
+                    improved = true;
+                    cost = newCost;
+                    r = rTry;
+                    lambda = std::max (1.0e-5f, lambda * 0.3f);
+                    break;
+                }
+                for (int j = 0; j < nv; ++j) setVar (vars[(std::size_t) j], x0[(std::size_t) j]);
+            }
+            lambda *= 8.0f;
+        }
+        if (! improved) break;
+    }
+
+    for (const auto& v : vars)
+    {
+        auto& b = bands[(std::size_t) v.band];
+        if (v.what == 0) b.freqHz = std::round (b.freqHz);
+        else if (v.what == 1) b.gainDb = std::round (b.gainDb * 10.0f) * 0.1f;
+        else b.q = std::round (b.q * 100.0f) * 0.01f;
+    }
+}
+
 // Greedy parametric fitter: fits up to `maxNewBands` editable bands (LowShelf / Bells / HighShelf)
 // to match `targetDelta` (dB at 31 1/3-oct centres) with minimal residual error.
 void fitParametricBands (std::array<BandParams, kMaxBands>& bands, int& slot, int maxSlots,
                          const std::array<float, kThirdOctBands>& targetDelta,
                          const std::array<float, kThirdOctBands>& bandCrest,
-                         float maxCutDb, float maxBoostDb, bool allowDynamic, float minOctApart)
+                         float maxCutDb, float maxBoostDb, bool allowDynamic, float minOctApart,
+                         float minPeakDb = 1.25f)
 {
+    const int firstSlot = slot;
     auto curResp = evalBandsAtThirdOct (bands, allowDynamic);
     std::array<float, kThirdOctBands> residual {};
     for (std::size_t b = 0; b < kThirdOctBands; ++b)
@@ -98,7 +300,7 @@ void fitParametricBands (std::array<BandParams, kMaxBands>& bands, int& slot, in
     {
         // Find largest remaining residual peak across 50 Hz .. 14 kHz (indices 4..29)
         int bestB = -1;
-        float bestMag = 1.25f; // ignore tiny < 1.25 dB ripples
+        float bestMag = minPeakDb; // ignore tiny ripples below minPeakDb
         for (int b = 4; b <= 29; ++b)
         {
             const float r = residual[(std::size_t) b];
@@ -168,31 +370,15 @@ void fitParametricBands (std::array<BandParams, kMaxBands>& bands, int& slot, in
             residual[b] = targetDelta[b] - curResp[b];
     }
 
-    // One light coordinate refinement pass on static gains for tighter curve match
-    for (int i = 0; i < slot; ++i)
-    {
-        auto& bp = bands[(std::size_t) i];
-        if (! bp.active || ! shapeUsesGain (bp.shape) || std::fabs (bp.dynRangeDb) > 0.1f) continue;
-        const float origG = bp.gainDb;
-        float bestG = origG;
-        float bestErr = 1.0e9f;
-        for (float dg : { -1.5f, -0.8f, -0.4f, 0.0f, 0.4f, 0.8f, 1.5f })
-        {
-            const float candG = clampf (origG + dg, -maxCutDb, maxBoostDb);
-            bp.gainDb = candG;
-            const auto r = evalBandsAtThirdOct (bands, allowDynamic);
-            float e = 0.0f;
-            for (std::size_t b = 4; b <= 29; ++b)
-            {
-                const float d = targetDelta[b] - r[b];
-                e += d * d;
-            }
-            if (e < bestErr) { bestErr = e; bestG = candG; }
-        }
-        bp.gainDb = std::round (bestG * 10.0f) * 0.1f;
-    }
+    refineBandsLevenbergMarquardt (bands, firstSlot, slot, targetDelta, maxCutDb, maxBoostDb, allowDynamic);
 }
 } // namespace
+
+LearnTuning& AiEngine::tuning()
+{
+    static LearnTuning t;
+    return t;
+}
 
 std::array<float, kNumProfiles> AiEngine::classify (const SignalFeatures& features,
                                                     SourceProfile& topOut, float& confOut)
@@ -262,7 +448,7 @@ AiPrediction AiEngine::predictSmartLearn (const SignalFeatures& features,
 
     const int cls = std::clamp ((int) pred.detectedProfile - 1, 0, kNumProfiles - 1);
     const auto& cor = model::kSourceCorridors[(std::size_t) cls];
-    pred.beforeErrDb = meanAbsCorridorErr (spectrum, cls);
+    pred.beforeErrDb = rmsTargetErr (spectrum, cls);
     pred.afterErrDb = pred.beforeErrDb;
 
     int slot = 0;
@@ -278,7 +464,7 @@ AiPrediction AiEngine::predictSmartLearn (const SignalFeatures& features,
             subMaxCor = std::max (subMaxCor, cor.p75[b]);
         }
         const bool nonSubSource = (cor.safeHpfHz >= 50.0f);
-        if ((nonSubSource && subMaxRel > -22.0f) || (! nonSubSource && subMaxRel > subMaxCor + 2.5f))
+        if (subMaxRel > subMaxCor + 5.0f && subMaxRel > -16.0f)
         {
             BandParams hpf {};
             hpf.active = true;
@@ -295,13 +481,13 @@ AiPrediction AiEngine::predictSmartLearn (const SignalFeatures& features,
     for (const auto& pk : spectrum.resonances)
     {
         if (resPlaced >= 2 || slot >= 6) break;
-        if (pk.prominenceDb < 7.5f || pk.freqHz < 160.0f || pk.freqHz > 10500.0f) continue;
+        if (pk.prominenceDb < tuning().resonanceMinProminenceDb || pk.freqHz < 160.0f || pk.freqHz > 10500.0f) continue;
         BandParams bp {};
         bp.active = true;
         bp.shape = BandShape::Bell;
         bp.freqHz = std::round (pk.freqHz);
-        bp.q = clampf (2.8f + 0.18f * (pk.prominenceDb - 7.5f), 2.8f, 5.5f);
-        const float cut = clampf (-(pk.prominenceDb - 5.0f) * 0.55f, -4.5f, -1.5f);
+        bp.q = clampf (3.0f + 0.14f * (pk.prominenceDb - 16.0f), 3.0f, 5.5f);
+        const float cut = clampf (-(pk.prominenceDb - 14.0f) * 0.45f, -4.5f, -1.5f);
         bp.gainDb = std::round (cut * 0.25f * 10.0f) * 0.1f;
         bp.dynRangeDb = std::round (cut * 0.85f * 10.0f) * 0.1f;
         bp.dynAuto = true;
@@ -309,16 +495,99 @@ AiPrediction AiEngine::predictSmartLearn (const SignalFeatures& features,
         ++resPlaced;
     }
 
-    // 3. Macro balance against the empirical P25-P75 corridor -> up to 3 gentle broad bands (total <= 6)
-    const auto err = corridorError (spectrum, cls);
-    fitParametricBands (pred.baseBands, slot, std::min (6, slot + 3), err, spectrum.bandCrestDb,
-                        5.0f, 4.0f, true, 0.70f);
+    // 3. Macro balance from trained CurveModel (or corridor fallback) -> up to t.macroBands bands (total <= 6)
+    const auto err = targetCurveError (spectrum, cls);
+    const auto& t = tuning();
+    const bool allowDynamicMacro = ! curve::active().valid;
+    fitParametricBands (pred.baseBands, slot, std::min (6, slot + t.macroBands), err, spectrum.bandCrestDb,
+                        t.maxCutDb, t.maxBoostDb, allowDynamicMacro, 0.65f, t.minBandGainDb);
 
     pred.numBands = slot;
     return pred;
 }
 
-AiPrediction AiEngine::predictSmartUnmask (const SpectralProfile& mainSpec, const SpectralProfile& scSpec)
+std::array<float, kThirdOctBands> AiEngine::maskingCarve (const SpectralProfile& mainSpec, const SpectralProfile& scSpec)
+{
+    if (! mainSpec.valid || ! scSpec.valid)
+        return {};
+
+    // Psychoacoustic masking (after Hafezi & Reiss, JAES 2015): spread this track's band energies into an
+    // excitation pattern on the Bark scale with the cochlea's asymmetric slopes (-25 dB/Bark below a masker,
+    // only -10 dB/Bark above it, so low mud masks a vocal's presence far more than the reverse). Where that
+    // excitation comes within reach of the sidechain's (the lead's) own level, the lead is being masked, and
+    // the cut goes on the band of THIS track that contributes most to it (cut the masker, never boost the lead).
+    auto bark = [] (float f) { return 13.0f * std::atan (0.00076f * f) + 3.5f * std::atan ((f / 7500.0f) * (f / 7500.0f)); };
+    std::array<float, kThirdOctBands> z {};
+    for (std::size_t b = 0; b < kThirdOctBands; ++b) z[b] = bark (kThirdOctHz[b]);
+    auto spreadDb = [&] (std::size_t maskee, std::size_t masker) {
+        const float dz = z[maskee] - z[masker];
+        return dz >= 0.0f ? -10.0f * dz : 25.0f * dz;
+    };
+
+    float leadPeakRel = -60.0f; // where the lead's own energy is concentrated matters most for its clarity
+    for (std::size_t i = 4; i <= 27; ++i) leadPeakRel = std::max (leadPeakRel, scSpec.bandRelDb[i]);
+
+    std::array<float, kThirdOctBands> clash {};
+    std::array<int, kThirdOctBands> masker {};
+    for (std::size_t i = 4; i <= 27; ++i) // 50 Hz .. 10 kHz maskees
+    {
+        masker[i] = -1;
+        const float sAbs = scSpec.bandAbsDb[i];
+        if (sAbs < -52.0f || scSpec.bandRelDb[i] < -14.0f) continue; // the lead has little to lose here
+
+        double excitation = 0.0;
+        float bestContrib = -200.0f;
+        for (std::size_t j = 2; j <= 29; ++j)
+        {
+            if (mainSpec.bandAbsDb[j] < -60.0f) continue;
+            const float contrib = mainSpec.bandAbsDb[j] + spreadDb (i, j);
+            excitation += std::pow (10.0, 0.1 * contrib);
+            if (contrib > bestContrib && j >= 4 && j <= 27 && mainSpec.bandAbsDb[j] > -52.0f && mainSpec.bandRelDb[j] > -18.0f)
+            {
+                bestContrib = contrib;
+                masker[i] = (int) j;
+            }
+        }
+        if (masker[i] < 0 || excitation <= 0.0) continue;
+
+        // Masking margin: how far this track's excitation reaches above (or within 12 dB below) the lead;
+        // partial masking already dulls a lead that sits only ~10 dB above the masker's excitation.
+        const float margin = 10.0f * (float) std::log10 (excitation) - sAbs;
+        const float fz = kThirdOctHz[i];
+        const float weight = (fz >= 400.0f && fz <= 5000.0f) ? 1.25f : (fz <= 125.0f ? 1.15f : 0.90f);
+        // Power share relative to the lead's strongest band: bands 10 dB under it count 1/10
+        const float leadRelevance = std::pow (10.0f, 0.1f * (scSpec.bandRelDb[i] - leadPeakRel));
+        if (leadRelevance < 0.05f) continue; // > 13 dB under the lead's own peak: not what makes it audible
+        clash[i] = clampf (margin + 12.0f, 0.0f, 24.0f) * leadRelevance * weight;
+    }
+
+    // Accumulate each maskee's score on the masker band that causes it
+    std::array<float, kThirdOctBands> carve {};
+    for (std::size_t i = 4; i <= 27; ++i)
+        if (masker[i] >= 0) carve[(std::size_t) masker[i]] += clash[i];
+    return carve;
+
+}
+
+SpectralProfile AiEngine::profileFromBandDb (const std::array<float, kThirdOctBands>& absDb)
+{
+    SpectralProfile p {};
+    double mean = 0.0;
+    int count = 0;
+    for (std::size_t b = 0; b < kThirdOctBands; ++b)
+    {
+        p.bandAbsDb[b] = absDb[b];
+        if (kThirdOctHz[b] >= 125.0f && kThirdOctHz[b] <= 8000.0f) { mean += absDb[b]; ++count; }
+    }
+    p.broadbandMeanDb = (float) (mean / std::max (1, count));
+    for (std::size_t b = 0; b < kThirdOctBands; ++b)
+        p.bandRelDb[b] = absDb[b] - p.broadbandMeanDb;
+    p.valid = p.broadbandMeanDb > -75.0f;
+    return p;
+}
+
+AiPrediction AiEngine::predictSmartUnmask (const SpectralProfile& mainSpec, const SpectralProfile& scSpec,
+                                           bool triggerFromSidechain)
 {
     AiPrediction pred {};
     pred.smartUnmask = true;
@@ -327,27 +596,7 @@ AiPrediction AiEngine::predictSmartUnmask (const SpectralProfile& mainSpec, cons
     if (! mainSpec.valid || ! scSpec.valid)
         return pred;
 
-    // Score masking collision per 1/3-octave band in 50 Hz .. 10 kHz (indices 4..27):
-    // Highest where BOTH main and external sidechain carry substantial energy.
-    std::array<float, kThirdOctBands> clash {};
-    for (std::size_t b = 4; b <= 27; ++b)
-    {
-        const float mAbs = mainSpec.bandAbsDb[b];
-        const float sAbs = scSpec.bandAbsDb[b];
-        if (mAbs < -52.0f || sAbs < -52.0f) continue;
-        const float mRel = mainSpec.bandRelDb[b];
-        const float sRel = scSpec.bandRelDb[b];
-        if (mRel < -18.0f || sRel < -14.0f) continue;
-
-        // How strongly main competes with sidechain in this critical band
-        const float overlap = std::min (mRel + 14.0f, sRel + 14.0f);
-        const float levelDiff = std::fabs (mAbs - sAbs);
-        const float proximity = clampf (1.0f - levelDiff / 24.0f, 0.15f, 1.0f);
-        // Weight voice/presence clarity region (400 Hz..5 kHz) and kick/bass pocket (50..125 Hz) slightly higher
-        const float fz = kThirdOctHz[b];
-        const float weight = (fz >= 400.0f && fz <= 5000.0f) ? 1.25f : (fz <= 125.0f ? 1.15f : 0.90f);
-        clash[b] = std::max (0.0f, overlap * proximity * weight);
-    }
+    const auto carve = maskingCarve (mainSpec, scSpec);
 
     int slot = 0;
     for (int k = 0; k < 3 && slot < kMaxBands; ++k)
@@ -356,12 +605,12 @@ AiPrediction AiEngine::predictSmartUnmask (const SpectralProfile& mainSpec, cons
         float bestScore = 3.0f;
         for (int b = 4; b <= 27; ++b)
         {
-            if (clash[(std::size_t) b] <= bestScore) continue;
+            if (carve[(std::size_t) b] <= bestScore) continue;
             bool close = false;
             for (int i = 0; i < slot; ++i)
                 if (std::fabs (std::log2 (kThirdOctHz[(std::size_t) b] / pred.baseBands[(std::size_t) i].freqHz)) < 0.65f)
                     { close = true; break; }
-            if (! close) { bestScore = clash[(std::size_t) b]; bestB = b; }
+            if (! close) { bestScore = carve[(std::size_t) b]; bestB = b; }
         }
         if (bestB < 0) break;
 
@@ -369,11 +618,11 @@ AiPrediction AiEngine::predictSmartUnmask (const SpectralProfile& mainSpec, cons
         bp.active = true;
         bp.shape = BandShape::Bell;
         bp.freqHz = kThirdOctHz[(std::size_t) bestB];
-        bp.gainDb = 0.0f; // pure sidechain-triggered dynamic carving (0 dB when sidechain is silent!)
+        bp.gainDb = 0.0f; // pure dynamic carving: 0 dB whenever the trigger is quiet
         bp.q = bp.freqHz < 160.0f ? 1.6f : 1.9f;
         bp.dynRangeDb = std::round (clampf (-2.5f - 0.18f * bestScore, -6.5f, -2.5f) * 10.0f) * 0.1f;
         bp.dynAuto = true;
-        bp.dynExtSc = true;
+        bp.dynExtSc = triggerFromSidechain;
         pred.baseBands[(std::size_t) slot++] = bp;
     }
 
@@ -446,7 +695,7 @@ void AiEngine::refineOnAudio (AiPrediction& pred, float intensity,
             }
         }
         EqEngine eq;
-        eq.prepare (sampleRate);
+        eq.prepare (sampleRate, false);
         EqParams p {};
         p.bands = applyIntensity (scaledPred, intensity);
         p.autoGain = false;
@@ -462,7 +711,7 @@ void AiEngine::refineOnAudio (AiPrediction& pred, float intensity,
         }
 
         const auto postSpec = analyzeSpectrum (tl.data(), tr.data(), n, sampleRate, shouldStop);
-        return postSpec.valid ? meanAbsCorridorErr (postSpec, cls) : pred.beforeErrDb;
+        return postSpec.valid ? rmsTargetErr (postSpec, cls) : pred.beforeErrDb;
     };
 
     if (! pred.referenceMatch)
@@ -530,7 +779,7 @@ std::string AiEngine::explain (const AiPrediction& pred, float intensity)
             if (shown++ > 0) os << ", ";
             os << fmtDb (b.dynRangeDb) << " dyn at " << fmtHz (b.freqHz);
         }
-        os << " whenever the sidechain plays.";
+        os << (bands[0].dynExtSc ? " whenever the sidechain plays." : " whenever this track crowds the other one.");
         return os.str();
     }
 

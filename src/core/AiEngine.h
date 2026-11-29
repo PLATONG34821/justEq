@@ -58,16 +58,34 @@ struct AiPrediction
     std::string refName;
 };
 
+/** Smart Learn's tunable decisions. Defaults are fitted on MUSDB18-HQ (tools/learn_eval.cpp); the plug-in
+    never changes them, the evaluation tool does to search for better ones. */
+struct LearnTuning
+{
+    float corridorMarginDb = 0.8f; // how far outside the P25-P75 corridor a band must sit before it counts
+    float cutFactor = 0.65f;       // fraction of an above-corridor excess to cut back
+    float boostFactor = 0.50f;     // fraction of a below-corridor deficit to boost back
+    float maxCutDb = 7.0f;         // per macro band
+    float maxBoostDb = 6.0f;
+    int macroBands = 4;
+    float resonanceMinProminenceDb = 18.5f;
+    float minBandGainDb = 1.30f;   // minimum residual peak before adding a band
+    float curveScale = 0.90f;      // global multiplier on CurveModel prediction
+    float curveDeadzoneDb = 0.0f;  // soft-threshold shrinkage before parametric fitting
+};
+
 /** Embedded zero-dependency AI engine for justEq:
     - 9-class source classifier (trained on real MUSDB18-HQ + Slakh2100 stems)
     - Empirical P25-P75 target corridors (leaves balanced regions untouched, only fixes genuine outliers)
     - Narrowband FFT resonance detector -> surgical dynamic SVF cuts
-    - External-sidechain Smart Unmask -> sidechain-triggered dynamic collision carving
+    - Smart Unmask (Bark-scale asymmetric masking) -> dynamic collision carving vs Ext SC or another instance
     - Parametric Match Reference -> fits 6-8 editable bands (zero latency)
     - refineOnAudio() -> verifies proposed EQ on the 15 s captured track */
 class AiEngine
 {
 public:
+    static LearnTuning& tuning();
+
     static std::array<float, kNumProfiles> classify (const SignalFeatures& features,
                                                      SourceProfile& topOut, float& confOut);
 
@@ -75,8 +93,19 @@ public:
                                            const SpectralProfile& spectrum,
                                            SourceProfile selectedProfile);
 
+    /** Per 1/3-octave band of THIS track: how much cutting it would unmask `lead` (0 = no masking).
+        Bark-scale excitation with asymmetric spreading; the score lands on the masker band. */
+    static std::array<float, kThirdOctBands> maskingCarve (const SpectralProfile& mainSpec, const SpectralProfile& lead);
+
+    /** Builds a profile (relative levels, validity) from absolute 1/3-octave band energies (dBFS). */
+    static SpectralProfile profileFromBandDb (const std::array<float, kThirdOctBands>& absDb);
+
+    /** Masking-based carving of this track where it hides `scSpec` (the lead). Bands are dynamic cuts that
+        are triggered by the external sidechain, or (triggerFromSidechain = false, used when the lead's spectrum
+        comes from another justEq instance) by this track's own level in the band. */
     static AiPrediction predictSmartUnmask (const SpectralProfile& mainSpec,
-                                            const SpectralProfile& scSpec);
+                                            const SpectralProfile& scSpec,
+                                            bool triggerFromSidechain = true);
 
     static AiPrediction matchReference (const SpectralProfile& trackSpec,
                                         const SpectralProfile& refSpec,
