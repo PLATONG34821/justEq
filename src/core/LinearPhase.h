@@ -35,7 +35,10 @@ public:
     /** FIR length for `resolution` 0 = Low, 1 = Medium (default), 2 = High: at 44.1 / 48 kHz 8192, 16384 and
         32768 taps (~96, ~181 and ~352 ms latency); doubled at 88.2 / 96 kHz and again above. */
     static int tapsFor (double sampleRate, int resolution = 1);
-    static int latencyFor (double sampleRate, int resolution = 1) { return tapsFor (sampleRate, resolution) / 2 + kBlock; }
+    static int latencyFor (double sampleRate, int resolution = 1)
+    {
+        return tapsFor (sampleRate, resolution) / 2 + kBlock;
+    }
 
     /** Real-time safe: switch resolution (and so latency). Output is silent until the new filter is designed. */
     void setResolution (int resolution) noexcept;
@@ -59,8 +62,8 @@ public:
 private:
     struct Slot
     {
-        bool cross = false; // LR / RL terms present (any Mid / Side band)
-        int taps = 0;       // length this slot was designed for
+        bool cross = false;                     // LR / RL terms present (any Mid / Side band)
+        int taps = 0;                           // length this slot was designed for
         std::vector<std::complex<double>> h[4]; // [filter][partition * (kBlock + 1) + bin]: LL, LR, RL, RR
     };
 
@@ -83,18 +86,18 @@ private:
 
     // Two filter slots: one active, the other free / being designed / fading out
     std::array<Slot, 2> slots;
-    std::array<unsigned, 2> slotVersion {};
-    std::atomic<int> active { 0 };
-    std::atomic<int> ready { -1 };
-    std::atomic<bool> fading { false };
+    std::array<unsigned, 2> slotVersion{};
+    std::atomic<int> active{ 0 };
+    std::atomic<int> ready{ -1 };
+    std::atomic<bool> fading{ false };
     int fadeFrom = 0, fadeBlock = 0, fadeBlocks = 4;
 
     // Design requests (audio thread -> worker)
     std::mutex requestLock;
     std::condition_variable wake;
     std::unique_ptr<EqParams> pending; // guarded by requestLock
-    std::atomic<unsigned> requested { 0 }, designed { 0 }, installed { 0 };
-    std::atomic<bool> quit { false };
+    std::atomic<unsigned> requested{ 0 }, designed{ 0 }, installed{ 0 };
+    std::atomic<bool> quit{ false };
     std::thread worker;
 };
 } // namespace justeq

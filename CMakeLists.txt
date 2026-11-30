@@ -10,7 +10,7 @@ if(WIN32)
     add_compile_definitions(NOMINMAX)
 endif()
 if(MSVC)
-    add_compile_options(/utf-8)
+    add_compile_options(/utf-8) # sources are UTF-8 (the UI's symbols); MSVC otherwise reads them as the system code page
 endif()
 
 # Link the Visual C++ runtime in, so a fresh Windows needs no Redistributable (as in justStem / justComp).
@@ -55,7 +55,7 @@ target_include_directories(justeq_core PUBLIC src/core)
 find_package(Threads REQUIRED)
 target_link_libraries(justeq_core PUBLIC Threads::Threads)
 if(MSVC)
-    target_compile_options(justeq_core PRIVATE /W4 /utf-8)
+    target_compile_options(justeq_core PRIVATE /W4)
 else()
     target_compile_options(justeq_core PRIVATE -Wall -Wextra)
 endif()
@@ -70,6 +70,7 @@ juce_add_binary_data(justeq_fonts SOURCES
 set(JUSTEQ_PLUGIN_SOURCES
     src/plugin/PluginProcessor.cpp
     src/plugin/PluginEditor.cpp
+    src/plugin/ui/ThemeCore.cpp
     src/plugin/ui/Theme.cpp
     src/plugin/ui/Widgets.cpp
     src/plugin/ui/EqCanvas.cpp
@@ -168,8 +169,10 @@ target_link_libraries(justeq_uitest PRIVATE justeq_fonts juce::juce_recommended_
 
 # Host-level checks against the INSTALLED plug-ins (VST3 + AU) through JUCE's real plug-in hosting.
 juce_add_console_app(justeq_host_test PRODUCT_NAME "justeq_host_test")
-target_sources(justeq_host_test PRIVATE tools/host_test.cpp src/io/InstanceShare.cpp)
+target_sources(justeq_host_test PRIVATE tools/host_test.cpp)
 target_compile_definitions(justeq_host_test PRIVATE
+    HOST_TEST_PLUGIN="justEq"
+    HOST_TEST_AU_ID="AudioUnit:Effects/aufx,Je01,Cvtl"
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_MODAL_LOOPS_PERMITTED=1
@@ -181,4 +184,23 @@ target_link_libraries(justeq_host_test PRIVATE
     juce::juce_recommended_config_flags)
 if(APPLE)
     target_link_libraries(justeq_host_test PRIVATE "-framework CoreAudioKit") # AU generic views
+endif()
+
+# justEq's own DAW checks (latency per mode, PDC null, Linear Phase edits, shared spectra across processes).
+juce_add_console_app(justeq_daw_test PRODUCT_NAME "justeq_daw_test")
+target_sources(justeq_daw_test PRIVATE tools/daw_test.cpp src/io/InstanceShare.cpp)
+target_compile_definitions(justeq_daw_test PRIVATE
+    HOST_TEST_PLUGIN="justEq"
+    HOST_TEST_AU_ID="AudioUnit:Effects/aufx,Je01,Cvtl"
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_MODAL_LOOPS_PERMITTED=1
+    JUCE_PLUGINHOST_VST3=1
+    JUCE_PLUGINHOST_AU=$<BOOL:${APPLE}>)
+target_link_libraries(justeq_daw_test PRIVATE
+    juce::juce_audio_processors
+    juce::juce_gui_basics
+    juce::juce_recommended_config_flags)
+if(APPLE)
+    target_link_libraries(justeq_daw_test PRIVATE "-framework CoreAudioKit") # AU generic views
 endif()

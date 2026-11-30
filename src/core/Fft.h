@@ -40,7 +40,8 @@ public:
     {
         transform (a, true);
         const double s = 1.0 / (double) n;
-        for (std::size_t i = 0; i < n; ++i) a[i] *= s;
+        for (std::size_t i = 0; i < n; ++i)
+            a[i] *= s;
     }
 
 private:

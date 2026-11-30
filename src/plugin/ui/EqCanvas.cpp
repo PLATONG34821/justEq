@@ -18,29 +18,28 @@ juce::String fmtHz (float v)
                         : juce::String (juce::roundToInt (v)) + " Hz";
 }
 
-juce::String fmtSignedDb (float v)
-{
-    return (v > 0.05f ? "+" : "") + juce::String (v, 1) + " dB";
-}
+juce::String fmtSignedDb (float v) { return (v > 0.05f ? "+" : "") + juce::String (v, 1) + " dB"; }
 
 const char* shortStereoTag (justeq::BandStereo s)
 {
     switch (s)
     {
-        case justeq::BandStereo::Left:  return "L";
-        case justeq::BandStereo::Right: return "R";
-        case justeq::BandStereo::Mid:   return "M";
-        case justeq::BandStereo::Side:  return "S";
-        case justeq::BandStereo::Stereo: break;
+    case justeq::BandStereo::Left:
+        return "L";
+    case justeq::BandStereo::Right:
+        return "R";
+    case justeq::BandStereo::Mid:
+        return "M";
+    case justeq::BandStereo::Side:
+        return "S";
+    case justeq::BandStereo::Stereo:
+        break;
     }
     return "";
 }
 } // namespace
 
-EqCanvas::EqCanvas()
-{
-    setRepaintsOnMouseActivity (true);
-}
+EqCanvas::EqCanvas() { setRepaintsOnMouseActivity (true); }
 
 void EqCanvas::setSelectedBand (int bandIdx)
 {
@@ -57,12 +56,14 @@ void EqCanvas::updateTelemetry (const justEqProcessor::Telemetry& t)
     repaint();
 }
 
-void EqCanvas::computeFftInto (const float* samples, int count, std::vector<float>& smoothedDb, bool clearToFloor, int decimation)
+void EqCanvas::computeFftInto (const float* samples, int count, std::vector<float>& smoothedDb, bool clearToFloor,
+                               int decimation)
 {
     constexpr float kSilentFloor = -140.0f;
     if (clearToFloor)
     {
-        for (float& v : smoothedDb) v = std::max (kSilentFloor, v - 2.5f);
+        for (float& v : smoothedDb)
+            v = std::max (kSilentFloor, v - 2.5f);
         return;
     }
     std::fill (fftScratch.begin(), fftScratch.end(), 0.0f);
@@ -75,7 +76,7 @@ void EqCanvas::computeFftInto (const float* samples, int count, std::vector<floa
     {
         // 7-tap triangle (two cascaded 4-sample boxcars): double zeros at fs/4 and fs/2, which are exactly
         // the frequencies that alias onto 0-300 Hz after 4x decimation. Unity gain at DC.
-        static constexpr float tri[7] { 1.0f, 2.0f, 3.0f, 4.0f, 3.0f, 2.0f, 1.0f };
+        static constexpr float tri[7]{ 1.0f, 2.0f, 3.0f, 4.0f, 3.0f, 2.0f, 1.0f };
         const int start = count - kFftSize * decimation;
         for (int j = 0; j < kFftSize; ++j)
         {
@@ -94,30 +95,31 @@ void EqCanvas::computeFftInto (const float* samples, int count, std::vector<floa
     for (std::size_t i = 0; i < smoothedDb.size(); ++i)
     {
         const float db = juce::Decibels::gainToDecibels (fftScratch[i] * norm, kSilentFloor);
-        smoothedDb[i] = db > smoothedDb[i] ? (0.65f * db + 0.35f * smoothedDb[i])
-                                           : std::max (db, smoothedDb[i] - 0.88f);
+        smoothedDb[i] =
+            db > smoothedDb[i] ? (0.65f * db + 0.35f * smoothedDb[i]) : std::max (db, smoothedDb[i] - 0.88f);
     }
 }
 
 void EqCanvas::pushSpectra (const std::array<float, justEqProcessor::kSpecHistory>& pre,
                             const std::array<float, justEqProcessor::kSpecHistory>& post,
-                            const std::array<float, justEqProcessor::kSpecHistory>& sc,
-                            bool scActive)
+                            const std::array<float, justEqProcessor::kSpecHistory>& sc, bool scActive)
 {
     static_assert (justEqProcessor::kSpecHistory >= kFftSize * kBassDecimation);
     computeFftInto (pre.data(), (int) pre.size(), preSpecDb, false);
     computeFftInto (post.data(), (int) post.size(), postSpecDb, false);
-    computeFftInto (sc.data(), (int) sc.size(), scSpecDb, ! scActive);
+    computeFftInto (sc.data(), (int) sc.size(), scSpecDb, !scActive);
     computeFftInto (pre.data(), (int) pre.size(), preBassDb, false, kBassDecimation);
     computeFftInto (post.data(), (int) post.size(), postBassDb, false, kBassDecimation);
-    computeFftInto (sc.data(), (int) sc.size(), scBassDb, ! scActive, kBassDecimation);
+    computeFftInto (sc.data(), (int) sc.size(), scBassDb, !scActive, kBassDecimation);
     hasScSpec = scActive;
     repaint();
 }
 
 juce::Rectangle<float> EqCanvas::plotArea() const
 {
-    return getLocalBounds().toFloat().reduced (14.0f, 8.0f)
+    return getLocalBounds()
+        .toFloat()
+        .reduced (14.0f, 8.0f)
         .withTrimmedTop (18.0f)
         .withTrimmedRight (36.0f)
         .withTrimmedBottom (16.0f);
@@ -125,13 +127,13 @@ juce::Rectangle<float> EqCanvas::plotArea() const
 
 float EqCanvas::displaySpanDb() const
 {
-    static constexpr float spans[4] { 6.0f, 12.0f, 18.0f, 30.0f };
+    static constexpr float spans[4]{ 6.0f, 12.0f, 18.0f, 30.0f };
     return spans[juce::jlimit (0, 3, tel.displayRangeIdx)];
 }
 
 float EqCanvas::tiltDbPerOct() const
 {
-    static constexpr float tilts[3] { 0.0f, 3.0f, 4.5f };
+    static constexpr float tilts[3]{ 0.0f, 3.0f, 4.5f };
     return tilts[juce::jlimit (0, 2, tel.analyzerTiltIdx)];
 }
 
@@ -166,8 +168,7 @@ float EqCanvas::dbFromY (float y) const
 float EqCanvas::nodeDisplayGainDb (int idx) const
 {
     const auto& b = tel.params.bands[(std::size_t) idx];
-    if (! justeq::shapeUsesGain (b.shape))
-        return 0.0f;
+    if (!justeq::shapeUsesGain (b.shape)) return 0.0f;
     const float sign = tel.params.invert ? -1.0f : 1.0f;
     return b.gainDb * tel.params.gainScale * sign;
 }
@@ -188,7 +189,7 @@ int EqCanvas::hitNode (juce::Point<float> pos) const
         for (int i = 0; i < justeq::kMaxBands; ++i)
         {
             if ((pass == 0) != (i == selectedBand)) continue;
-            if (! tel.params.bands[(std::size_t) i].active) continue;
+            if (!tel.params.bands[(std::size_t) i].active) continue;
             const float d = pos.getDistanceFrom (nodePos (i));
             if (d < bestDist)
             {
@@ -254,7 +255,8 @@ void EqCanvas::paint (juce::Graphics& g)
         g.reduceClipRegion (plot.toNearestInt());
 
         const int cols = std::clamp ((int) (plot.getWidth() / 3.0f), 96, 320);
-        auto peakIn = [&] (const std::vector<float>& spec, float x, float bin) -> float {
+        auto peakIn = [&] (const std::vector<float>& spec, float x, float bin) -> float
+        {
             const float halfW = plot.getWidth() / (float) cols * 0.65f;
             const int b0 = juce::jlimit (1, (int) spec.size() - 1, (int) std::floor (hzFromX (x - halfW) / bin));
             const int b1 = juce::jlimit (b0, (int) spec.size() - 1, (int) std::ceil (hzFromX (x + halfW) / bin));
@@ -264,33 +266,38 @@ void EqCanvas::paint (juce::Graphics& g)
             return pk;
         };
         // Bass FFT below 250 Hz, full-rate FFT above 350 Hz, log-frequency crossfade in between
-        auto sampleSpec = [&] (const std::vector<float>& spec, const std::vector<float>& bass, float x) -> float {
+        auto sampleSpec = [&] (const std::vector<float>& spec, const std::vector<float>& bass, float x) -> float
+        {
             const float fc = hzFromX (x);
             const float t = juce::jlimit (0.0f, 1.0f, std::log2 (fc / 250.0f) / std::log2 (350.0f / 250.0f));
-            const float pk = t >= 1.0f ? peakIn (spec, x, binHz)
-                           : t <= 0.0f ? peakIn (bass, x, binHz / (float) kBassDecimation)
-                           : (1.0f - t) * peakIn (bass, x, binHz / (float) kBassDecimation) + t * peakIn (spec, x, binHz);
-            if (pk <= -135.0f)
-                return -140.0f;
+            const float pk = t >= 1.0f   ? peakIn (spec, x, binHz)
+                             : t <= 0.0f ? peakIn (bass, x, binHz / (float) kBassDecimation)
+                                         : (1.0f - t) * peakIn (bass, x, binHz / (float) kBassDecimation) +
+                                               t * peakIn (spec, x, binHz);
+            if (pk <= -135.0f) return -140.0f;
             return pk + tilt * std::log2 (std::max (20.0f, fc) / 1000.0f);
         };
 
-        auto specY = [&plot] (float db) {
+        auto specY = [&plot] (float db)
+        {
             const float norm = juce::jlimit (0.0f, 1.0f, (db - kSpecFloorDb) / (kSpecCeilDb - kSpecFloorDb));
             return plot.getBottom() - norm * plot.getHeight();
         };
 
         // Another justEq instance as the Smart Unmask target: draw its shared 1/3-octave spectrum like a
         // sidechain. Band energy -> per-FFT-bin display level: -10 log10(bins per band / 3) plus peak headroom.
-        const bool showPeer = ! hasScSpec && tel.peerActive;
+        const bool showPeer = !hasScSpec && tel.peerActive;
         const bool showSc = hasScSpec || showPeer;
-        auto peerDisplayDb = [&] (float hz) {
-            const float pos = juce::jlimit (0.0f, (float) justeq::kThirdOctBands - 1.001f, 3.0f * std::log2 (hz / 20.0f));
+        auto peerDisplayDb = [&] (float hz)
+        {
+            const float pos =
+                juce::jlimit (0.0f, (float) justeq::kThirdOctBands - 1.001f, 3.0f * std::log2 (hz / 20.0f));
             const int i0 = (int) pos;
             const float t = pos - (float) i0;
             const float db = (1.0f - t) * tel.peerBandDb[(std::size_t) i0] + t * tel.peerBandDb[(std::size_t) i0 + 1];
             const float binsPerBand = std::max (1.0f, 0.2316f * hz / binHz);
-            return db - 10.0f * std::log10 (binsPerBand / 3.0f) + 2.0f + tilt * std::log2 (std::max (20.0f, hz) / 1000.0f);
+            return db - 10.0f * std::log10 (binsPerBand / 3.0f) + 2.0f +
+                   tilt * std::log2 (std::max (20.0f, hz) / 1000.0f);
         };
 
         std::vector<float> colX ((std::size_t) cols + 1);
@@ -303,15 +310,17 @@ void EqCanvas::paint (juce::Graphics& g)
             colX[(std::size_t) i] = x;
             preD[(std::size_t) i] = sampleSpec (preSpecDb, preBassDb, x);
             const float pd = sampleSpec (postSpecDb, postBassDb, x);
-            scD[(std::size_t) i] = hasScSpec ? sampleSpec (scSpecDb, scBassDb, x)
-                                 : showPeer ? peerDisplayDb (hzFromX (x)) : (kSpecFloorDb - 12.0f);
-            preY[(std::size_t) i]  = specY (preD[(std::size_t) i]);
+            scD[(std::size_t) i] = hasScSpec  ? sampleSpec (scSpecDb, scBassDb, x)
+                                   : showPeer ? peerDisplayDb (hzFromX (x))
+                                              : (kSpecFloorDb - 12.0f);
+            preY[(std::size_t) i] = specY (preD[(std::size_t) i]);
             postY[(std::size_t) i] = specY (pd);
-            scY[(std::size_t) i]   = specY (scD[(std::size_t) i]);
+            scY[(std::size_t) i] = specY (scD[(std::size_t) i]);
         }
 
         // Light 3-tap visual smoothing so low-frequency bins look smooth like a mastering analyzer
-        auto smooth3 = [] (std::vector<float>& arr) {
+        auto smooth3 = [] (std::vector<float>& arr)
+        {
             auto copy = arr;
             for (std::size_t i = 1; i + 1 < arr.size(); ++i)
                 arr[i] = 0.25f * copy[i - 1] + 0.50f * copy[i] + 0.25f * copy[i + 1];
@@ -327,13 +336,13 @@ void EqCanvas::paint (juce::Graphics& g)
             for (int i = 0; i <= cols; ++i)
             {
                 const float dMain = preD[(std::size_t) i];
-                const float dSc   = scD[(std::size_t) i];
+                const float dSc = scD[(std::size_t) i];
                 const float minD = std::min (dMain, dSc);
                 const float diff = std::fabs (dMain - dSc);
                 if (minD > -56.0f && diff < 10.0f)
                 {
-                    const float strength = juce::jlimit (0.0f, 1.0f, (minD + 56.0f) / 34.0f)
-                                         * juce::jlimit (0.0f, 1.0f, 1.0f - diff / 10.0f);
+                    const float strength = juce::jlimit (0.0f, 1.0f, (minD + 56.0f) / 34.0f) *
+                                           juce::jlimit (0.0f, 1.0f, 1.0f - diff / 10.0f);
                     const float topY = std::min (preY[(std::size_t) i], scY[(std::size_t) i]);
                     g.setGradientFill (juce::ColourGradient (
                         Palette::collision.withAlpha (0.28f * strength), colX[(std::size_t) i], topY,
@@ -372,7 +381,8 @@ void EqCanvas::paint (juce::Graphics& g)
         g.fillPath (prePath);
 
         g.setGradientFill (juce::ColourGradient (Palette::text.withAlpha (0.11f), plot.getX(), plot.getY(),
-                                                 Palette::text.withAlpha (0.01f), plot.getX(), plot.getBottom(), false));
+                                                 Palette::text.withAlpha (0.01f), plot.getX(), plot.getBottom(),
+                                                 false));
         g.fillPath (postFill);
         g.setColour (Palette::text.withAlpha (0.34f));
         g.strokePath (postStroke, juce::PathStrokeType (1.0f));
@@ -383,7 +393,7 @@ void EqCanvas::paint (juce::Graphics& g)
             if (showPeer)
             {
                 juce::Path dashed;
-                const float dashes[] { 5.0f, 3.0f };
+                const float dashes[]{ 5.0f, 3.0f };
                 juce::PathStrokeType (1.15f).createDashedStroke (dashed, scStroke, dashes, 2);
                 g.fillPath (dashed);
             }
@@ -395,29 +405,31 @@ void EqCanvas::paint (juce::Graphics& g)
 
         // 3. Selected band translucent fill + Combined static & dynamic EQ curves
         const float yZero = yFromDb (0.0f);
-        const std::array<float, justeq::kMaxBands> zeroDyn {};
+        const std::array<float, justeq::kMaxBands> zeroDyn{};
         // Spectral bands (and Tame) act per frequency, so the live curve uses the engine's measured reduction
         // curve for them instead of a band-shaped dip.
         auto curveDyn = tel.bandDynDb;
         for (int b = 0; b < justeq::kMaxBands; ++b)
-            if (tel.params.bands[(std::size_t) b].dynSpectral)
-                curveDyn[(std::size_t) b] = 0.0f;
-        const bool spectralLive = std::any_of (tel.spectralDb.begin(), tel.spectralDb.end(), [] (float v) { return v < -0.08f; });
-        auto spectralAt = [&] (double hz) {
+            if (tel.params.bands[(std::size_t) b].dynSpectral) curveDyn[(std::size_t) b] = 0.0f;
+        const bool spectralLive =
+            std::any_of (tel.spectralDb.begin(), tel.spectralDb.end(), [] (float v) { return v < -0.08f; });
+        auto spectralAt = [&] (double hz)
+        {
             constexpr int pts = justeq::SpectralDynamics::kDisplayPoints;
-            const double pos = std::clamp (std::log (hz / 20.0) / std::log (1000.0) * (pts - 1), 0.0, (double) pts - 1.001);
+            const double pos =
+                std::clamp (std::log (hz / 20.0) / std::log (1000.0) * (pts - 1), 0.0, (double) pts - 1.001);
             const int i0 = (int) pos;
             const double t = pos - i0;
             return (float) ((1.0 - t) * tel.spectralDb[(std::size_t) i0] + t * tel.spectralDb[(std::size_t) i0 + 1]);
         };
         bool anyLiveDyn = spectralLive;
         for (int b = 0; b < justeq::kMaxBands; ++b)
-            if (tel.params.bands[(std::size_t) b].active && ! tel.params.bands[(std::size_t) b].bypass
-                && std::fabs (curveDyn[(std::size_t) b]) > 0.08f)
+            if (tel.params.bands[(std::size_t) b].active && !tel.params.bands[(std::size_t) b].bypass &&
+                std::fabs (curveDyn[(std::size_t) b]) > 0.08f)
                 anyLiveDyn = true;
 
-        if (selectedBand >= 0 && selectedBand < justeq::kMaxBands
-            && tel.params.bands[(std::size_t) selectedBand].active)
+        if (selectedBand >= 0 && selectedBand < justeq::kMaxBands &&
+            tel.params.bands[(std::size_t) selectedBand].active)
         {
             const auto& sb = tel.params.bands[(std::size_t) selectedBand];
             const auto bandCol = Palette::forBand (selectedBand);
@@ -426,12 +438,15 @@ void EqCanvas::paint (juce::Graphics& g)
             for (int i = 0; i <= cols; ++i)
             {
                 const float x = colX[(std::size_t) i];
-                const float resp = justeq::EqEngine::bandResponseDb (sb, curveDyn[(std::size_t) selectedBand],
-                                                                     tel.params.gainScale, tel.params.invert,
-                                                                     hzFromX (x), sr, tel.params.phaseMode);
+                const float resp =
+                    justeq::EqEngine::bandResponseDb (sb, curveDyn[(std::size_t) selectedBand], tel.params.gainScale,
+                                                      tel.params.invert, hzFromX (x), sr, tel.params.phaseMode);
                 const float y = yFromDb (resp);
                 bandFill.lineTo (x, y);
-                if (i == 0) bandLine.startNewSubPath (x, y); else bandLine.lineTo (x, y);
+                if (i == 0)
+                    bandLine.startNewSubPath (x, y);
+                else
+                    bandLine.lineTo (x, y);
             }
             bandFill.lineTo (colX[(std::size_t) cols], yZero);
             bandFill.closeSubPath();
@@ -450,8 +465,8 @@ void EqCanvas::paint (juce::Graphics& g)
             const float x = colX[(std::size_t) i];
             const double hz = hzFromX (x);
             const float stDb = justeq::EqEngine::totalResponseDb (tel.params, zeroDyn, hz, sr);
-            const float dyDb = anyLiveDyn ? justeq::EqEngine::totalResponseDb (tel.params, curveDyn, hz, sr)
-                                              + (spectralLive ? spectralAt (hz) : 0.0f)
+            const float dyDb = anyLiveDyn ? justeq::EqEngine::totalResponseDb (tel.params, curveDyn, hz, sr) +
+                                                (spectralLive ? spectralAt (hz) : 0.0f)
                                           : stDb;
             statY[(std::size_t) i] = yFromDb (stDb);
             liveY[(std::size_t) i] = yFromDb (dyDb);
@@ -467,7 +482,7 @@ void EqCanvas::paint (juce::Graphics& g)
             }
         }
 
-        if (anyLiveDyn && ! bypassed)
+        if (anyLiveDyn && !bypassed)
         {
             dynRibbon.startNewSubPath (colX[0], statY[0]);
             for (int i = 1; i <= cols; ++i)
@@ -479,18 +494,22 @@ void EqCanvas::paint (juce::Graphics& g)
             g.fillPath (dynRibbon);
 
             g.setColour (Palette::accentTo.withAlpha (0.45f));
-            g.strokePath (staticCurve, juce::PathStrokeType (1.35f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.strokePath (staticCurve,
+                          juce::PathStrokeType (1.35f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
             g.setColour (Palette::dynGlow);
-            g.strokePath (dynCurve, juce::PathStrokeType (2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.strokePath (dynCurve,
+                          juce::PathStrokeType (2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         }
         else
         {
             // Subtle glow beneath combined curve
             g.setColour ((bypassed ? Palette::faint : Palette::accentTo).withAlpha (bypassed ? 0.55f : 0.18f));
-            if (! bypassed)
-                g.strokePath (staticCurve, juce::PathStrokeType (5.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            if (!bypassed)
+                g.strokePath (staticCurve,
+                              juce::PathStrokeType (5.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
             g.setColour (bypassed ? Palette::faint : Palette::accentTo);
-            g.strokePath (staticCurve, juce::PathStrokeType (2.1f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.strokePath (staticCurve,
+                          juce::PathStrokeType (2.1f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         }
     }
 
@@ -498,7 +517,7 @@ void EqCanvas::paint (juce::Graphics& g)
     for (int i = 0; i < justeq::kMaxBands; ++i)
     {
         const auto& b = tel.params.bands[(std::size_t) i];
-        if (! b.active) continue;
+        if (!b.active) continue;
 
         const auto pt = nodePos (i);
         const auto col = Palette::forBand (i);
@@ -513,13 +532,13 @@ void EqCanvas::paint (juce::Graphics& g)
             const float sign = tel.params.invert ? -1.0f : 1.0f;
             const float baseG = nodeDisplayGainDb (i);
             const float rangeY = yFromDb (baseG + b.dynRangeDb * tel.params.gainScale * sign);
-            const float liveY  = yFromDb (baseG + tel.bandDynDb[(std::size_t) i]);
+            const float liveY = yFromDb (baseG + tel.bandDynDb[(std::size_t) i]);
 
             g.setColour (col.withAlpha (0.36f * alpha));
             g.drawLine (pt.x, pt.y, pt.x, rangeY, 1.5f);
             g.drawLine (pt.x - 4.0f, rangeY, pt.x + 4.0f, rangeY, 1.4f);
 
-            if (std::fabs (tel.bandDynDb[(std::size_t) i]) > 0.06f && ! bypassed && ! b.bypass)
+            if (std::fabs (tel.bandDynDb[(std::size_t) i]) > 0.06f && !bypassed && !b.bypass)
             {
                 g.setColour (Palette::dynGlow);
                 g.drawLine (pt.x, pt.y, pt.x, liveY, 2.4f);
@@ -563,7 +582,8 @@ void EqCanvas::paint (juce::Graphics& g)
             g.setFont (capsFont (8.2f));
             g.setColour (col.withAlpha (0.9f * alpha));
             const float tagY = pt.y - plot.getY() < 22.0f ? pt.y + r + 2.0f : pt.y - r - 12.0f;
-            g.drawText (stTag, juce::Rectangle<float> (pt.x - 10.0f, tagY, 20.0f, 10.0f), juce::Justification::centred, false);
+            g.drawText (stTag, juce::Rectangle<float> (pt.x - 10.0f, tagY, 20.0f, 10.0f), juce::Justification::centred,
+                        false);
         }
     }
 
@@ -573,10 +593,9 @@ void EqCanvas::paint (juce::Graphics& g)
     if (shown >= 0 && shown < justeq::kMaxBands && tel.params.bands[(std::size_t) shown].active)
     {
         const auto& b = tel.params.bands[(std::size_t) shown];
-        static const char* slopes[6] { "6 dB/oct", "12 dB/oct", "18 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct" };
-        juce::String info = "BAND " + juce::String (shown + 1) + sep
-                          + juce::String (justeq::shapeName (b.shape)).toUpperCase() + sep
-                          + fmtHz (b.freqHz);
+        static const char* slopes[6]{ "6 dB/oct", "12 dB/oct", "18 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct" };
+        juce::String info = "BAND " + juce::String (shown + 1) + sep +
+                            juce::String (justeq::shapeName (b.shape)).toUpperCase() + sep + fmtHz (b.freqHz);
         if (justeq::shapeUsesGain (b.shape))
             info += sep + fmtSignedDb (b.gainDb);
         else if (b.shape == justeq::BandShape::LowCut || b.shape == justeq::BandShape::HighCut)
@@ -586,8 +605,7 @@ void EqCanvas::paint (juce::Graphics& g)
             info += sep + "DYN " + fmtSignedDb (b.dynRangeDb) + (b.dynExtSc ? " (EXT SC)" : "");
         if (b.stereo != justeq::BandStereo::Stereo)
             info += sep + juce::String (justeq::stereoName (b.stereo)).toUpperCase();
-        if (b.bypass)
-            info += sep + "BYPASSED";
+        if (b.bypass) info += sep + "BYPASSED";
 
         g.setFont (font (Weight::Regular, 11.2f));
         g.setColour (Palette::text);
@@ -597,7 +615,8 @@ void EqCanvas::paint (juce::Graphics& g)
     {
         g.setFont (font (Weight::Regular, 11.0f));
         g.setColour (Palette::faint);
-        g.drawText (juce::String::fromUTF8 ("Double-click to add band  \xc2\xb7  drag Freq / Gain  \xc2\xb7  Alt+drag Dyn  \xc2\xb7  wheel Q / Slope"),
+        g.drawText (juce::String::fromUTF8 ("Double-click to add band  \xc2\xb7  drag Freq / Gain  \xc2\xb7  Alt+drag "
+                                            "Dyn  \xc2\xb7  wheel Q / Slope"),
                     headerArea.withTrimmedRight (150.0f), juce::Justification::centredLeft, true);
     }
 
@@ -605,7 +624,8 @@ void EqCanvas::paint (juce::Graphics& g)
     {
         juce::String rightTag;
         juce::Colour tagCol = Palette::dim;
-        if (tel.soloBand >= 0 && tel.soloBand < justeq::kMaxBands && tel.params.bands[(std::size_t) tel.soloBand].active)
+        if (tel.soloBand >= 0 && tel.soloBand < justeq::kMaxBands &&
+            tel.params.bands[(std::size_t) tel.soloBand].active)
         {
             rightTag = "SOLO BAND " + juce::String (tel.soloBand + 1);
             tagCol = Palette::warn;
@@ -657,11 +677,12 @@ void EqCanvas::paint (juce::Graphics& g)
 
         auto textR = pill.reduced (16.0f, 8.0f);
         const juce::String title = tel.waitingForAudio
-            ? "PLAY AUDIO TO LEARN"
-            : (tel.sidechainActive ? "LISTENING FOR COLLISIONS" : "LISTENING TO TRACK");
+                                       ? "PLAY AUDIO TO LEARN"
+                                       : (tel.sidechainActive ? "LISTENING FOR COLLISIONS" : "LISTENING TO TRACK");
         const juce::String sub = tel.waitingForAudio
-            ? juce::String::fromUTF8 ("Paused \xe2\x80\x94 waiting for audio above -58 dBFS")
-            : (juce::String (heardSec, 1) + " / 15.0 s" + (canFinish ? (sep + "Press Finish when ready") : juce::String()));
+                                     ? juce::String::fromUTF8 ("Paused \xe2\x80\x94 waiting for audio above -58 dBFS")
+                                     : (juce::String (heardSec, 1) + " / 15.0 s" +
+                                        (canFinish ? (sep + "Press Finish when ready") : juce::String()));
 
         g.setFont (capsFont (9.5f));
         g.setColour (Palette::accentTo);
@@ -675,15 +696,15 @@ void EqCanvas::paint (juce::Graphics& g)
         g.setColour (juce::Colours::white.withAlpha (0.10f));
         g.fillRoundedRectangle (bar, 2.0f);
         const float w = bar.getWidth() * juce::jlimit (0.02f, 1.0f, tel.learnProgress);
-        g.setGradientFill (juce::ColourGradient (Palette::accentFrom, bar.getX(), bar.getY(),
-                                                 Palette::accentTo, bar.getRight(), bar.getY(), false));
+        g.setGradientFill (juce::ColourGradient (Palette::accentFrom, bar.getX(), bar.getY(), Palette::accentTo,
+                                                 bar.getRight(), bar.getY(), false));
         g.fillRoundedRectangle (bar.withWidth (w), 2.0f);
     }
 }
 
 void EqCanvas::endActiveDrag()
 {
-    if (dragBand < 0 || dragMode == DragMode::None || ! onEditBand)
+    if (dragBand < 0 || dragMode == DragMode::None || !onEditBand)
     {
         dragBand = -1;
         dragMode = DragMode::None;
@@ -697,8 +718,7 @@ void EqCanvas::endActiveDrag()
     else
     {
         onEditBand (dragBand, "freq", 0.0f, 2);
-        if (dragHasGain)
-            onEditBand (dragBand, "gain", 0.0f, 2);
+        if (dragHasGain) onEditBand (dragBand, "gain", 0.0f, 2);
     }
     dragBand = -1;
     dragMode = DragMode::None;
@@ -721,14 +741,12 @@ void EqCanvas::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
-    if (hit < 0)
-        return;
+    if (hit < 0) return;
 
     selectedBand = hit;
     if (onSelectBand) onSelectBand (hit);
 
-    if (! onEditBand)
-        return;
+    if (!onEditBand) return;
 
     const auto& b = tel.params.bands[(std::size_t) hit];
     dragBand = hit;
@@ -747,16 +765,14 @@ void EqCanvas::mouseDown (const juce::MouseEvent& e)
     {
         dragMode = DragMode::FreqGain;
         onEditBand (hit, "freq", b.freqHz, 0);
-        if (dragHasGain)
-            onEditBand (hit, "gain", b.gainDb, 0);
+        if (dragHasGain) onEditBand (hit, "gain", b.gainDb, 0);
     }
     repaint();
 }
 
 void EqCanvas::mouseDrag (const juce::MouseEvent& e)
 {
-    if (dragBand < 0 || dragMode == DragMode::None || ! onEditBand)
-        return;
+    if (dragBand < 0 || dragMode == DragMode::None || !onEditBand) return;
 
     const auto p = plotArea();
     const float fine = e.mods.isShiftDown() ? 0.2f : 1.0f;
@@ -819,16 +835,19 @@ void EqCanvas::mouseDoubleClick (const juce::MouseEvent& e)
     }
 
     // Double-click empty spectrum = add smart-shaped band at cursor
-    if (! plotArea().contains (e.position) || ! onAddBand)
-        return;
+    if (!plotArea().contains (e.position) || !onAddBand) return;
 
     const float hz = hzFromX (e.position.x);
     const float db = juce::jlimit (-18.0f, 18.0f, dbFromY (e.position.y));
     justeq::BandShape shape = justeq::BandShape::Bell;
-    if (hz < 45.0f && std::fabs (db) < 3.5f)        shape = justeq::BandShape::LowCut;
-    else if (hz > 15500.0f && std::fabs (db) < 3.5f) shape = justeq::BandShape::HighCut;
-    else if (hz < 95.0f)                             shape = justeq::BandShape::LowShelf;
-    else if (hz > 10500.0f)                          shape = justeq::BandShape::HighShelf;
+    if (hz < 45.0f && std::fabs (db) < 3.5f)
+        shape = justeq::BandShape::LowCut;
+    else if (hz > 15500.0f && std::fabs (db) < 3.5f)
+        shape = justeq::BandShape::HighCut;
+    else if (hz < 95.0f)
+        shape = justeq::BandShape::LowShelf;
+    else if (hz > 10500.0f)
+        shape = justeq::BandShape::HighShelf;
 
     onAddBand (shape, hz, justeq::shapeUsesGain (shape) ? db : 0.0f);
 }
@@ -856,16 +875,14 @@ void EqCanvas::mouseExit (const juce::MouseEvent&)
 
 void EqCanvas::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
 {
-    if (std::fabs (wheel.deltaY) < 1.0e-4f || ! onEditBand)
-        return;
+    if (std::fabs (wheel.deltaY) < 1.0e-4f || !onEditBand) return;
     int idx = hitNode (e.position);
     if (idx < 0) idx = selectedBand;
-    if (idx < 0 || idx >= justeq::kMaxBands || ! tel.params.bands[(std::size_t) idx].active)
-        return;
+    if (idx < 0 || idx >= justeq::kMaxBands || !tel.params.bands[(std::size_t) idx].active) return;
 
     const auto& b = tel.params.bands[(std::size_t) idx];
     const bool up = wheel.deltaY > 0.0f;
-    if ((b.shape == justeq::BandShape::LowCut || b.shape == justeq::BandShape::HighCut) && ! e.mods.isShiftDown())
+    if ((b.shape == justeq::BandShape::LowCut || b.shape == justeq::BandShape::HighCut) && !e.mods.isShiftDown())
     {
         const float nextSlope = (float) juce::jlimit (0, 5, b.slopeIdx + (up ? 1 : -1));
         onEditBand (idx, "slope", nextSlope, 0);
@@ -908,37 +925,38 @@ void EqCanvas::showNodeMenu (int bandIdx)
 
     juce::Component::SafePointer<EqCanvas> safe (this);
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
-                        [safe, bandIdx, curBypass = b.bypass] (int r) {
-        if (safe == nullptr || r == 0) return;
-        if (r >= 100 && r < 109 && safe->onEditBand)
-        {
-            safe->onEditBand (bandIdx, "shape", (float) (r - 100), 0);
-            safe->onEditBand (bandIdx, "shape", (float) (r - 100), 1);
-            safe->onEditBand (bandIdx, "shape", (float) (r - 100), 2);
-        }
-        else if (r >= 200 && r < 205 && safe->onEditBand)
-        {
-            safe->onEditBand (bandIdx, "stereo", (float) (r - 200), 0);
-            safe->onEditBand (bandIdx, "stereo", (float) (r - 200), 1);
-            safe->onEditBand (bandIdx, "stereo", (float) (r - 200), 2);
-        }
-        else if (r == 10 && safe->onToggleSolo)
-            safe->onToggleSolo (bandIdx);
-        else if (r == 11 && safe->onEditBand)
-        {
-            const float next = curBypass ? 0.0f : 1.0f;
-            safe->onEditBand (bandIdx, "bypass", next, 0);
-            safe->onEditBand (bandIdx, "bypass", next, 1);
-            safe->onEditBand (bandIdx, "bypass", next, 2);
-        }
-        else if (r == 12 && safe->onEditBand)
-        {
-            safe->onEditBand (bandIdx, "dyn_range", 0.0f, 0);
-            safe->onEditBand (bandIdx, "dyn_range", 0.0f, 1);
-            safe->onEditBand (bandIdx, "dyn_range", 0.0f, 2);
-        }
-        else if (r == 20 && safe->onDeleteBand)
-            safe->onDeleteBand (bandIdx);
-    });
+                        [safe, bandIdx, curBypass = b.bypass] (int r)
+                        {
+                            if (safe == nullptr || r == 0) return;
+                            if (r >= 100 && r < 109 && safe->onEditBand)
+                            {
+                                safe->onEditBand (bandIdx, "shape", (float) (r - 100), 0);
+                                safe->onEditBand (bandIdx, "shape", (float) (r - 100), 1);
+                                safe->onEditBand (bandIdx, "shape", (float) (r - 100), 2);
+                            }
+                            else if (r >= 200 && r < 205 && safe->onEditBand)
+                            {
+                                safe->onEditBand (bandIdx, "stereo", (float) (r - 200), 0);
+                                safe->onEditBand (bandIdx, "stereo", (float) (r - 200), 1);
+                                safe->onEditBand (bandIdx, "stereo", (float) (r - 200), 2);
+                            }
+                            else if (r == 10 && safe->onToggleSolo)
+                                safe->onToggleSolo (bandIdx);
+                            else if (r == 11 && safe->onEditBand)
+                            {
+                                const float next = curBypass ? 0.0f : 1.0f;
+                                safe->onEditBand (bandIdx, "bypass", next, 0);
+                                safe->onEditBand (bandIdx, "bypass", next, 1);
+                                safe->onEditBand (bandIdx, "bypass", next, 2);
+                            }
+                            else if (r == 12 && safe->onEditBand)
+                            {
+                                safe->onEditBand (bandIdx, "dyn_range", 0.0f, 0);
+                                safe->onEditBand (bandIdx, "dyn_range", 0.0f, 1);
+                                safe->onEditBand (bandIdx, "dyn_range", 0.0f, 2);
+                            }
+                            else if (r == 20 && safe->onDeleteBand)
+                                safe->onDeleteBand (bandIdx);
+                        });
 }
 } // namespace justeq::ui

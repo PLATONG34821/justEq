@@ -1,4 +1,5 @@
-# Builds and tests justEq on macOS, Windows and Linux, and uploads the plug-ins (shared with justStem & justComp).
+# Builds and tests justEq on macOS, Windows and Linux, and uploads the plug-ins.
+# Generated from justAudio/shared (python3 shared/sync.py); edit it there, not in the plug-in repos.
 # Pushing a v* tag (matching the CMake version, e.g. v0.0.1) also zips each plug-in format (VST3, and AU
 # on macOS), builds the macOS .pkg installer, and creates a draft GitHub release with SHA256SUMS.
 # If the repository has the Apple signing secrets (MACOS_CERT_P12, MACOS_CERT_PASSWORD, MACOS_SIGN_IDENTITY,
@@ -100,7 +101,10 @@ jobs:
           mkdir -p ~/Library/Audio/Plug-Ins/Components
           ditto build/justEq_artefacts/Release/AU/justEq.component ~/Library/Audio/Plug-Ins/Components/justEq.component
           killall -9 AudioComponentRegistrar || true
-          auval -v aufx Je01 Cvtl
+          # type / subtype / manufacturer as the build wrote them (CMakeLists.txt sets them)
+          plist=~/Library/Audio/Plug-Ins/Components/justEq.component/Contents/Info.plist
+          au() { plutil -extract "AudioComponents.0.$1" raw "$plist"; }
+          auval -v "$(au type)" "$(au subtype)" "$(au manufacturer)"
 
       - name: Host-level checks through real VST3 + AU hosting (macOS)
         if: runner.os == 'macOS'
@@ -108,6 +112,9 @@ jobs:
           mkdir -p ~/Library/Audio/Plug-Ins/VST3
           ditto build/justEq_artefacts/Release/VST3/justEq.vst3 ~/Library/Audio/Plug-Ins/VST3/justEq.vst3
           ./build/justeq_host_test_artefacts/Release/justeq_host_test
+          # A plug-in's own DAW checks, when it has them (justEq: latency, PDC, Linear Phase, shared spectra)
+          daw=./build/justeq_daw_test_artefacts/Release/justeq_daw_test
+          if [ -x "$daw" ]; then "$daw"; fi
 
       - uses: actions/upload-artifact@v7
         with:

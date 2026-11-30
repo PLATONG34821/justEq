@@ -56,9 +56,7 @@ void TabButton::paintButton (juce::Graphics& g, bool over, bool)
 // ============================================================================ Knob
 Knob::Knob (juce::AudioProcessorValueTreeState& apvts, const juce::String& paramId, juce::String labelText,
             std::function<juce::String (float)> formatter, bool bipolarFromZero)
-    : label (std::move (labelText)),
-      formatValue (std::move (formatter)),
-      bipolar (bipolarFromZero)
+    : label (std::move (labelText)), formatValue (std::move (formatter)), bipolar (bipolarFromZero)
 {
     setTitle (label);
     setRepaintsOnMouseActivity (true);
@@ -71,11 +69,12 @@ Knob::Knob (juce::AudioProcessorValueTreeState& apvts, const juce::String& param
     valueLabel.setColour (juce::Label::outlineWhenEditingColourId, Palette::accentTo.withAlpha (0.6f));
     valueLabel.setEditable (false, true, false);
     valueLabel.setTooltip ("Double-click to type a value");
-    valueLabel.onEditorShow = [this] {
-        if (auto* ed = valueLabel.getCurrentTextEditor())
-            ed->setJustification (juce::Justification::centred);
+    valueLabel.onEditorShow = [this]
+    {
+        if (auto* ed = valueLabel.getCurrentTextEditor()) ed->setJustification (juce::Justification::centred);
     };
-    valueLabel.onTextChange = [this] {
+    valueLabel.onTextChange = [this]
+    {
         if (param == nullptr || attachment == nullptr) return;
         const float v = parseText (valueLabel.getText());
         attachment->setValueAsCompleteGesture (param->getNormalisableRange().snapToLegalValue (v));
@@ -108,12 +107,12 @@ void Knob::rebind (juce::AudioProcessorValueTreeState& apvts, const juce::String
     attachment.reset();
     param = apvts.getParameter (paramId);
     setName (paramId);
-    if (param == nullptr)
-        return;
+    if (param == nullptr) return;
 
     attachment = std::make_unique<juce::ParameterAttachment> (
         *param,
-        [this] (float v) {
+        [this] (float v)
+        {
             currentPlain = v;
             valueLabel.setText (formatValue (v), juce::dontSendNotification);
             repaint();
@@ -128,18 +127,15 @@ float Knob::parseText (const juce::String& text) const
 {
     if (param == nullptr) return 0.0f;
     const auto t = text.trim().toLowerCase();
-    if (t.startsWith ("off"))
-        return param->convertFrom0to1 (param->getDefaultValue());
+    if (t.startsWith ("off")) return param->convertFrom0to1 (param->getDefaultValue());
     float v = t.retainCharacters ("0123456789.-+").getFloatValue();
-    if (t.containsChar ('k'))
-        v *= 1000.0f;
+    if (t.containsChar ('k')) v *= 1000.0f;
     return v;
 }
 
 void Knob::setEffectiveValue (float eff, bool show)
 {
-    if (std::fabs (effectivePlain - eff) < 0.02f && effectiveVisible == show)
-        return;
+    if (std::fabs (effectivePlain - eff) < 0.02f && effectiveVisible == show) return;
     effectivePlain = eff;
     effectiveVisible = show;
     repaint();
@@ -154,7 +150,8 @@ juce::Rectangle<float> Knob::ringBounds() const
 
 void Knob::resized()
 {
-    valueLabel.setBounds (getLocalBounds().removeFromBottom (20).withSizeKeepingCentre (std::min (getWidth(), 110), 20));
+    valueLabel.setBounds (
+        getLocalBounds().removeFromBottom (20).withSizeKeepingCentre (std::min (getWidth(), 110), 20));
 }
 
 void Knob::paint (juce::Graphics& g)
@@ -172,7 +169,8 @@ void Knob::paint (juce::Graphics& g)
     const float radius = ring.getWidth() * 0.5f - 3.0f;
     if (radius < 6.0f) return;
     const auto c = ring.getCentre();
-    auto arc = [&] (float a0, float a1) {
+    auto arc = [&] (float a0, float a1)
+    {
         juce::Path p;
         p.addCentredArc (c.x, c.y, radius, radius, 0.0f, a0, a1, true);
         return p;
@@ -195,7 +193,8 @@ void Knob::paint (juce::Graphics& g)
     if (std::fabs (norm - zero) > 0.002f)
     {
         g.setGradientFill (juce::ColourGradient (arcFrom.withMultipliedAlpha (alpha), ring.getX(), ring.getBottom(),
-                                                 arcTo.withMultipliedAlpha (alpha), ring.getRight(), ring.getY(), false));
+                                                 arcTo.withMultipliedAlpha (alpha), ring.getRight(), ring.getY(),
+                                                 false));
         g.strokePath (arc (angleOf (std::min (zero, norm)), angleOf (std::max (zero, norm))), stroke);
     }
 
@@ -217,13 +216,15 @@ void Knob::setNormalised (float norm, bool asGesture)
 {
     if (param == nullptr || attachment == nullptr) return;
     const float plain = param->convertFrom0to1 (juce::jlimit (0.0f, 1.0f, norm));
-    if (asGesture) attachment->setValueAsPartOfGesture (plain);
-    else attachment->setValueAsCompleteGesture (plain);
+    if (asGesture)
+        attachment->setValueAsPartOfGesture (plain);
+    else
+        attachment->setValueAsCompleteGesture (plain);
 }
 
 void Knob::mouseDown (const juce::MouseEvent& e)
 {
-    if (! isEnabled() || param == nullptr || attachment == nullptr) return;
+    if (!isEnabled() || param == nullptr || attachment == nullptr) return;
     dragging = true;
     dragStartNorm = param->convertTo0to1 (currentPlain);
     dragStartY = e.position.y;
@@ -233,14 +234,14 @@ void Knob::mouseDown (const juce::MouseEvent& e)
 
 void Knob::mouseDrag (const juce::MouseEvent& e)
 {
-    if (! dragging) return;
+    if (!dragging) return;
     const float pixelsForFullRange = e.mods.isShiftDown() ? 900.0f : 180.0f;
     setNormalised (dragStartNorm + (dragStartY - e.position.y) / pixelsForFullRange, true);
 }
 
 void Knob::mouseUp (const juce::MouseEvent&)
 {
-    if (! dragging) return;
+    if (!dragging) return;
     dragging = false;
     if (attachment != nullptr) attachment->endGesture();
     repaint();
@@ -248,19 +249,20 @@ void Knob::mouseUp (const juce::MouseEvent&)
 
 void Knob::mouseDoubleClick (const juce::MouseEvent&)
 {
-    if (! isEnabled() || param == nullptr || attachment == nullptr) return;
+    if (!isEnabled() || param == nullptr || attachment == nullptr) return;
     attachment->setValueAsCompleteGesture (param->convertFrom0to1 (param->getDefaultValue()));
 }
 
 void Knob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
 {
-    if (! isEnabled() || param == nullptr || std::fabs (wheel.deltaY) < 1.0e-4f) return;
+    if (!isEnabled() || param == nullptr || std::fabs (wheel.deltaY) < 1.0e-4f) return;
     const float step = e.mods.isShiftDown() ? 0.01f : 0.05f;
     setNormalised (param->convertTo0to1 (currentPlain) + (wheel.deltaY > 0.0f ? step : -step), false);
 }
 
 // ============================================================================ ChoiceMenu
-ChoiceMenu::ChoiceMenu (juce::AudioProcessorValueTreeState& apvts, const juce::String& paramId, juce::String captionText)
+ChoiceMenu::ChoiceMenu (juce::AudioProcessorValueTreeState& apvts, const juce::String& paramId,
+                        juce::String captionText)
     : caption (std::move (captionText))
 {
     setTitle (caption);
@@ -277,7 +279,11 @@ void ChoiceMenu::rebind (juce::AudioProcessorValueTreeState& apvts, const juce::
     if (param == nullptr) return;
     attachment = std::make_unique<juce::ParameterAttachment> (
         *param,
-        [this] (float v) { index = juce::jlimit (0, param->choices.size() - 1, juce::roundToInt (v)); repaint(); },
+        [this] (float v)
+        {
+            index = juce::jlimit (0, param->choices.size() - 1, juce::roundToInt (v));
+            repaint();
+        },
         apvts.undoManager);
     attachment->sendInitialUpdate();
     repaint();
@@ -295,7 +301,8 @@ int ChoiceMenu::idealWidth() const
     float widest = 0.0f;
     for (const auto& c : param->choices)
         widest = std::max (widest, juce::GlyphArrangement::getStringWidth (font (Weight::Regular, 13.0f), c));
-    return (int) std::ceil (juce::GlyphArrangement::getStringWidth (capsFont (10.0f), caption.toUpperCase()) + widest) + 46;
+    return (int) std::ceil (juce::GlyphArrangement::getStringWidth (capsFont (10.0f), caption.toUpperCase()) + widest) +
+           46;
 }
 
 void ChoiceMenu::paint (juce::Graphics& g)
@@ -313,7 +320,8 @@ void ChoiceMenu::paint (juce::Graphics& g)
     auto t = getLocalBounds().reduced (10, 0);
     g.setFont (capsFont (10.0f));
     g.setColour (Palette::dim.withMultipliedAlpha (alpha));
-    const int cw = (int) std::ceil (juce::GlyphArrangement::getStringWidth (capsFont (10.0f), caption.toUpperCase())) + 10;
+    const int cw =
+        (int) std::ceil (juce::GlyphArrangement::getStringWidth (capsFont (10.0f), caption.toUpperCase())) + 10;
     g.drawText (caption.toUpperCase(), t.removeFromLeft (cw), juce::Justification::centredLeft, false);
 
     auto chev = t.removeFromRight (10).toFloat().withSizeKeepingCentre (8.0f, 5.0f);
@@ -331,12 +339,15 @@ void ChoiceMenu::paint (juce::Graphics& g)
 
 void ChoiceMenu::mouseDown (const juce::MouseEvent&)
 {
-    if (! isEnabled() || param == nullptr) return;
+    if (!isEnabled() || param == nullptr) return;
     juce::PopupMenu menu;
     for (int i = 0; i < param->choices.size(); ++i)
         menu.addItem (i + 1, param->choices[i], true, i == index);
     juce::Component::SafePointer<ChoiceMenu> safe (this);
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMinimumWidth (getWidth()),
-                        [safe] (int result) { if (safe != nullptr && result > 0) safe->select (result - 1); });
+                        [safe] (int result)
+                        {
+                            if (safe != nullptr && result > 0) safe->select (result - 1);
+                        });
 }
 } // namespace justeq::ui

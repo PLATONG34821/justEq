@@ -14,9 +14,18 @@ class TabButton final : public juce::Button
 {
 public:
     explicit TabButton (const juce::String& name, juce::Colour dot = juce::Colours::transparentBlack)
-        : juce::Button (name), dotColour (dot) {}
+        : juce::Button (name), dotColour (dot)
+    {
+    }
 
-    void setDotColour (juce::Colour c) { if (dotColour != c) { dotColour = c; repaint(); } }
+    void setDotColour (juce::Colour c)
+    {
+        if (dotColour != c)
+        {
+            dotColour = c;
+            repaint();
+        }
+    }
     void paintButton (juce::Graphics&, bool over, bool down) override;
 
 private:
@@ -39,7 +48,14 @@ public:
     void setEffectiveValue (float effectivePlain, bool show);
 
     /** Tint the arc accent to match the selected EQ band colour (or default accent when transparent). */
-    void setAccentColour (juce::Colour c) { if (accentOverride != c) { accentOverride = c; repaint(); } }
+    void setAccentColour (juce::Colour c)
+    {
+        if (accentOverride != c)
+        {
+            accentOverride = c;
+            repaint();
+        }
+    }
 
     void paint (juce::Graphics&) override;
     void resized() override;

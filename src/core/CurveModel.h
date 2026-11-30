@@ -22,12 +22,12 @@ constexpr float kInScale = 1.0f / 12.0f, kOutScale = 6.0f;
 struct Weights
 {
     bool valid = false;
-    std::array<float, kH1 * kIn> w1 {};
-    std::array<float, kH1> b1 {};
-    std::array<float, kH2 * kH1> w2 {};
-    std::array<float, kH2> b2 {};
-    std::array<float, kOut * kH2> w3 {};
-    std::array<float, kOut> b3 {};
+    std::array<float, kH1 * kIn> w1{};
+    std::array<float, kH1> b1{};
+    std::array<float, kH2 * kH1> w2{};
+    std::array<float, kH2> b2{};
+    std::array<float, kOut * kH2> w3{};
+    std::array<float, kOut> b3{};
 };
 
 inline int groupForClass (int cls) noexcept
@@ -36,18 +36,16 @@ inline int groupForClass (int cls) noexcept
     return cls <= 2 ? cls : 3;
 }
 
-inline float silu (float z) noexcept
-{
-    return z / (1.0f + std::exp (-std::clamp (z, -20.0f, 20.0f)));
-}
+inline float silu (float z) noexcept { return z / (1.0f + std::exp (-std::clamp (z, -20.0f, 20.0f))); }
 
 /** Level-free model input from absolute band energies (dBFS) and optional group (0..3, -1 = none). */
 inline std::array<float, kIn> inputs (const std::array<float, kThirdOctBands>& absDb, int group = -1)
 {
     float mean = 0.0f;
-    for (int b = 5; b <= 27; ++b) mean += absDb[(std::size_t) b];
+    for (int b = 5; b <= 27; ++b)
+        mean += absDb[(std::size_t) b];
     mean /= 23.0f;
-    std::array<float, kIn> x {};
+    std::array<float, kIn> x{};
     for (int i = 0; i < kSpecIn; ++i)
         x[(std::size_t) i] = std::clamp (absDb[(std::size_t) (kFirstIn + i)] - mean, -36.0f, 24.0f) * kInScale;
     for (int g = 0; g < kGroups; ++g)
@@ -57,14 +55,14 @@ inline std::array<float, kIn> inputs (const std::array<float, kThirdOctBands>& a
 
 struct Activations
 {
-    std::array<float, kH1> z1 {}, h1 {};
-    std::array<float, kH2> z2 {}, h2 {};
+    std::array<float, kH1> z1{}, h1{};
+    std::array<float, kH2> z2{}, h2{};
 };
 
 /** Forward pass; `act` (optional) receives pre-activations and SiLU activations for training. */
 inline std::array<float, kOut> forward (const Weights& w, const std::array<float, kIn>& x, Activations* act = nullptr)
 {
-    std::array<float, kH1> z1 {}, h1 {};
+    std::array<float, kH1> z1{}, h1{};
     for (int j = 0; j < kH1; ++j)
     {
         float acc = w.b1[(std::size_t) j];
@@ -75,7 +73,7 @@ inline std::array<float, kOut> forward (const Weights& w, const std::array<float
         h1[(std::size_t) j] = silu (acc);
     }
 
-    std::array<float, kH2> z2 {}, h2 {};
+    std::array<float, kH2> z2{}, h2{};
     for (int j = 0; j < kH2; ++j)
     {
         float acc = w.b2[(std::size_t) j];
@@ -86,7 +84,7 @@ inline std::array<float, kOut> forward (const Weights& w, const std::array<float
         h2[(std::size_t) j] = silu (acc);
     }
 
-    std::array<float, kOut> y {};
+    std::array<float, kOut> y{};
     for (int o = 0; o < kOut; ++o)
     {
         float acc = w.b3[(std::size_t) o];
@@ -113,13 +111,12 @@ const Weights& active();
 /** Predicted zero-mean tonal correction in dB per 1/3-octave band (0 outside audible bands 4..29). */
 inline std::array<float, kThirdOctBands> predictCorrection (const SpectralProfile& spec, int group = -1)
 {
-    std::array<float, kThirdOctBands> out {};
+    std::array<float, kThirdOctBands> out{};
     const auto& w = active();
-    if (! spec.valid || ! w.valid)
-        return out;
+    if (!spec.valid || !w.valid) return out;
 
     const auto y = forward (w, inputs (spec.bandAbsDb, group));
-    std::array<bool, kThirdOctBands> audible {};
+    std::array<bool, kThirdOctBands> audible{};
     double coreSum = 0.0;
     int coreCount = 0;
 
@@ -144,8 +141,7 @@ inline std::array<float, kThirdOctBands> predictCorrection (const SpectralProfil
     {
         const float coreMean = (float) (coreSum / (double) coreCount);
         for (std::size_t b = kFirstOut; b < kFirstOut + kOut; ++b)
-            if (audible[b])
-                out[b] -= coreMean;
+            if (audible[b]) out[b] -= coreMean;
     }
     return out;
 }

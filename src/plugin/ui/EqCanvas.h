@@ -37,8 +37,7 @@ public:
     void updateTelemetry (const justEqProcessor::Telemetry& t);
     void pushSpectra (const std::array<float, justEqProcessor::kSpecHistory>& pre,
                       const std::array<float, justEqProcessor::kSpecHistory>& post,
-                      const std::array<float, justEqProcessor::kSpecHistory>& sc,
-                      bool scActive);
+                      const std::array<float, justEqProcessor::kSpecHistory>& sc, bool scActive);
 
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
@@ -50,7 +49,12 @@ public:
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
 private:
-    enum class DragMode { None, FreqGain, DynRange };
+    enum class DragMode
+    {
+        None,
+        FreqGain,
+        DynRange
+    };
 
     juce::Rectangle<float> plotArea() const;
     float displaySpanDb() const;
@@ -62,32 +66,33 @@ private:
     float nodeDisplayGainDb (int idx) const;
     juce::Point<float> nodePos (int idx) const;
     int hitNode (juce::Point<float> pos) const;
-    void computeFftInto (const float* samples, int count, std::vector<float>& smoothedDb, bool clearToFloor, int decimation = 1);
+    void computeFftInto (const float* samples, int count, std::vector<float>& smoothedDb, bool clearToFloor,
+                         int decimation = 1);
     void showNodeMenu (int bandIdx);
     void endActiveDrag();
 
     static constexpr int kFftOrder = 12, kFftSize = 1 << kFftOrder;
-    juce::dsp::FFT fft { kFftOrder };
-    juce::dsp::WindowingFunction<float> window { (std::size_t) kFftSize, juce::dsp::WindowingFunction<float>::hann };
+    juce::dsp::FFT fft{ kFftOrder };
+    juce::dsp::WindowingFunction<float> window{ (std::size_t) kFftSize, juce::dsp::WindowingFunction<float>::hann };
     std::vector<float> fftScratch = std::vector<float> ((std::size_t) kFftSize * 2, 0.0f);
-    std::vector<float> preSpecDb  = std::vector<float> ((std::size_t) kFftSize / 2, -140.0f);
+    std::vector<float> preSpecDb = std::vector<float> ((std::size_t) kFftSize / 2, -140.0f);
     std::vector<float> postSpecDb = std::vector<float> ((std::size_t) kFftSize / 2, -140.0f);
-    std::vector<float> scSpecDb   = std::vector<float> ((std::size_t) kFftSize / 2, -140.0f);
+    std::vector<float> scSpecDb = std::vector<float> ((std::size_t) kFftSize / 2, -140.0f);
     // Dual-FFT multirate analysis: the same 4096-pt FFT on a 4x decimated copy gives 4x finer bass bins
     // (2.9 Hz at 48 kHz) below ~300 Hz while the fast full-rate FFT keeps mids and highs responsive.
     static constexpr int kBassDecimation = 4;
-    std::vector<float> preBassDb  = std::vector<float> ((std::size_t) kFftSize / 2, -140.0f);
+    std::vector<float> preBassDb = std::vector<float> ((std::size_t) kFftSize / 2, -140.0f);
     std::vector<float> postBassDb = std::vector<float> ((std::size_t) kFftSize / 2, -140.0f);
-    std::vector<float> scBassDb   = std::vector<float> ((std::size_t) kFftSize / 2, -140.0f);
+    std::vector<float> scBassDb = std::vector<float> ((std::size_t) kFftSize / 2, -140.0f);
     bool hasScSpec = false;
 
-    justEqProcessor::Telemetry tel {};
+    justEqProcessor::Telemetry tel{};
     int selectedBand = -1;
     int hoverBand = -1;
     int dragBand = -1;
     DragMode dragMode = DragMode::None;
     bool dragHasGain = false;
-    juce::Point<float> dragStartPos {};
+    juce::Point<float> dragStartPos{};
     float dragStartFreq = 1000.0f, dragStartGain = 0.0f, dragStartDyn = 0.0f;
 };
 } // namespace justeq::ui

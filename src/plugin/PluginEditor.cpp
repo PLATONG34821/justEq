@@ -11,11 +11,11 @@ namespace
 constexpr int windowW = 940, windowH = 580, margin = 28;
 
 juce::Font wordmarkLight() { return font (Weight::Light, 23.0f, 0.01f); }
-juce::Font wordmarkBold()  { return font (Weight::SemiBold, 23.0f, 0.01f); }
+juce::Font wordmarkBold() { return font (Weight::SemiBold, 23.0f, 0.01f); }
 int wordmarkWidth()
 {
-    return (int) std::ceil (juce::GlyphArrangement::getStringWidth (wordmarkLight(), "just")
-                            + juce::GlyphArrangement::getStringWidth (wordmarkBold(), "Eq"));
+    return (int) std::ceil (juce::GlyphArrangement::getStringWidth (wordmarkLight(), "just") +
+                            juce::GlyphArrangement::getStringWidth (wordmarkBold(), "Eq"));
 }
 
 const juce::String& dot()
@@ -24,16 +24,18 @@ const juce::String& dot()
     return s;
 }
 
-juce::String fmtDb1 (float v)      { return juce::String (v, 1) + " dB"; }
+juce::String fmtDb1 (float v) { return juce::String (v, 1) + " dB"; }
 juce::String fmtSignedDb (float v) { return (v > 0.05f ? "+" : "") + juce::String (v, 1) + " dB"; }
-juce::String fmtHz (float v)       { return v >= 1000.0f ? juce::String (v / 1000.0f, v >= 10000.0f ? 1 : 2) + " kHz"
-                                                         : juce::String (juce::roundToInt (v)) + " Hz"; }
-juce::String fmtQ (float v)        { return juce::String (v, v >= 10.0f ? 1 : 2); }
-juce::String fmtPct (float v)      { return juce::String (juce::roundToInt (v)) + " %"; }
+juce::String fmtHz (float v)
+{
+    return v >= 1000.0f ? juce::String (v / 1000.0f, v >= 10000.0f ? 1 : 2) + " kHz"
+                        : juce::String (juce::roundToInt (v)) + " Hz";
+}
+juce::String fmtQ (float v) { return juce::String (v, v >= 10.0f ? 1 : 2); }
+juce::String fmtPct (float v) { return juce::String (juce::roundToInt (v)) + " %"; }
 } // namespace
 
-justEqEditor::justEqEditor (justEqProcessor& p)
-    : AudioProcessorEditor (&p), proc (p)
+justEqEditor::justEqEditor (justEqProcessor& p) : AudioProcessorEditor (&p), proc (p)
 {
     setLookAndFeel (&lnf);
     auto& apvts = proc.parameters();
@@ -43,40 +45,64 @@ justEqEditor::justEqEditor (justEqProcessor& p)
     presetButton.onClick = [this] { showPresetMenu(); };
 
     setupPill (undoButton, "Undo", "Undo last EQ or Smart Learn change", {});
-    undoButton.onClick = [this] { proc.undo(); refreshControls(); };
+    undoButton.onClick = [this]
+    {
+        proc.undo();
+        refreshControls();
+    };
     setupPill (redoButton, "Redo", "Redo parameter change", {});
-    redoButton.onClick = [this] { proc.redo(); refreshControls(); };
+    redoButton.onClick = [this]
+    {
+        proc.redo();
+        refreshControls();
+    };
 
     setupPill (abButton, "A/B", "Toggle between A and B comparison slots", Palette::accentTo);
     abButton.setClickingTogglesState (false);
-    abButton.onClick = [this] { proc.toggleAbSlot(); refreshControls(); };
+    abButton.onClick = [this]
+    {
+        proc.toggleAbSlot();
+        refreshControls();
+    };
 
     setupPill (copyAbButton, "Copy A/B", "Copy the active slot into the other comparison slot", {});
-    copyAbButton.onClick = [this] { proc.copyAbSlot(); refreshControls(); };
+    copyAbButton.onClick = [this]
+    {
+        proc.copyAbSlot();
+        refreshControls();
+    };
 
     learnButton.setName ("Learn");
     learnButton.setTitle ("AI Learn");
-    learnButton.setTooltip ("Smart Learn: listens to 15 s of audio and shapes your track (or carves Ext-SC collisions automatically). "
-                            "Press Finish after 3 s to apply early.");
-    learnButton.onClick = [this] {
-        if (! proc.isLearning()) proc.startLearn();
-        else if (proc.canFinishLearn()) proc.finishLearn();
-        else proc.cancelLearn();
+    learnButton.setTooltip (
+        "Smart Learn: listens to 15 s of audio and shapes your track (or carves Ext-SC collisions automatically). "
+        "Press Finish after 3 s to apply early.");
+    learnButton.onClick = [this]
+    {
+        if (!proc.isLearning())
+            proc.startLearn();
+        else if (proc.canFinishLearn())
+            proc.finishLearn();
+        else
+            proc.cancelLearn();
     };
     addAndMakeVisible (learnButton);
 
     setupPill (autoGainButton, "Auto-Gain", "Closed-loop BS.1770 loudness compensation", Palette::accentTo);
-    autoGainAttachment = std::make_unique<juce::ButtonParameterAttachment> (*apvts.getParameter ("auto_gain"), autoGainButton, apvts.undoManager);
+    autoGainAttachment = std::make_unique<juce::ButtonParameterAttachment> (*apvts.getParameter ("auto_gain"),
+                                                                            autoGainButton, apvts.undoManager);
 
     setupPill (bypassButton, "Bypass", "Unity bypass (click-free, phase-aligned)", Palette::warn);
-    bypassAttachment = std::make_unique<juce::ButtonParameterAttachment> (*apvts.getParameter ("bypass"), bypassButton, apvts.undoManager);
+    bypassAttachment = std::make_unique<juce::ButtonParameterAttachment> (*apvts.getParameter ("bypass"), bypassButton,
+                                                                          apvts.undoManager);
 
     // ---- Readout alert / update pills
     setupPill (warningButton, "Warning", "A problem worth fixing; click to apply the suggested fix", {});
     warningButton.setColour (juce::TextButton::buttonColourId, Palette::warn.withAlpha (0.22f));
     warningButton.setColour (juce::TextButton::textColourOffId, Palette::text);
     warningButton.setVisible (false);
-    warningButton.onClick = [this] {
+    warningButton.onClick = [this]
+    {
         proc.applyWarningFix (warning);
         warning = {};
         warningButton.setVisible (false);
@@ -86,7 +112,8 @@ justEqEditor::justEqEditor (justEqProcessor& p)
 
     setupPill (updateButton, "Update", "A newer justEq is out: opens the download page", {});
     updateButton.setVisible (false);
-    updateButton.onClick = [this] {
+    updateButton.onClick = [this]
+    {
         const auto v = updates->newerVersion();
         justeq::UpdateCheck::dismiss (v);
         justeq::UpdateCheck::releasePage().launchInDefaultBrowser();
@@ -98,7 +125,8 @@ justEqEditor::justEqEditor (justEqProcessor& p)
     // ---- Hero Canvas
     addAndMakeVisible (canvas);
     canvas.onSelectBand = [this] (int idx) { selectBand (idx); };
-    canvas.onAddBand = [this] (BandShape sh, float hz, float db) {
+    canvas.onAddBand = [this] (BandShape sh, float hz, float db)
+    {
         const int idx = proc.addBand (sh, hz, db, sh == BandShape::LowCut || sh == BandShape::HighCut ? 0.71f : 1.0f);
         if (idx >= 0)
         {
@@ -106,22 +134,23 @@ justEqEditor::justEqEditor (justEqProcessor& p)
             if (page != Page::Band) showPage (Page::Band);
         }
     };
-    canvas.onDeleteBand = [this] (int idx) {
+    canvas.onDeleteBand = [this] (int idx)
+    {
         proc.deleteBand (idx);
         ensureValidSelection();
         refreshControls();
     };
-    canvas.onEditBand = [this] (int idx, const char* suffix, float plain, int phase) {
-        proc.setBandParam (idx, suffix, plain, phase);
-    };
-    canvas.onToggleSolo = [this] (int idx) {
+    canvas.onEditBand = [this] (int idx, const char* suffix, float plain, int phase)
+    { proc.setBandParam (idx, suffix, plain, phase); };
+    canvas.onToggleSolo = [this] (int idx)
+    {
         proc.setSoloBand (proc.getSoloBand() == idx ? -1 : idx);
         refreshControls();
     };
 
     // ---- Page tabs + active band chips
     // Tab order on screen: Band, AI, Mix, Output (Page enum values stay stable)
-    static const char* pageNames[4] { "Band", "AI", "Output", "Mix" };
+    static const char* pageNames[4]{ "Band", "AI", "Output", "Mix" };
     for (int i = 0; i < 4; ++i)
     {
         auto t = std::make_unique<TabButton> (pageNames[i]);
@@ -138,7 +167,8 @@ justEqEditor::justEqEditor (justEqProcessor& p)
         chip->setTooltip ("Select Band " + juce::String (i + 1));
         chip->setColour (juce::TextButton::buttonOnColourId, Palette::forBand (i));
         chip->setColour (juce::TextButton::textColourOnId, Palette::bgBottom);
-        chip->onClick = [this, i] {
+        chip->onClick = [this, i]
+        {
             selectBand (i);
             if (page != Page::Band) showPage (Page::Band);
         };
@@ -148,9 +178,11 @@ justEqEditor::justEqEditor (justEqProcessor& p)
 
     setupPill (addBandChip, "Add Band", "Add a new EQ band (or double-click anywhere on the spectrum)", {});
     addBandChip.iconScale = 0.85f;
-    addBandChip.onClick = [this] {
+    addBandChip.onClick = [this]
+    {
         // Place new band in an uncrowded frequency slot
-        static constexpr float slots[12] { 1000.0f, 250.0f, 3200.0f, 80.0f, 8000.0f, 500.0f, 1600.0f, 140.0f, 5500.0f, 12000.0f, 60.0f, 2200.0f };
+        static constexpr float slots[12]{ 1000.0f, 250.0f, 3200.0f, 80.0f,    8000.0f, 500.0f,
+                                          1600.0f, 140.0f, 5500.0f, 12000.0f, 60.0f,   2200.0f };
         int count = 0;
         for (int i = 0; i < kMaxBands; ++i)
             if (lastTel.params.bands[(std::size_t) i].active) ++count;
@@ -167,9 +199,9 @@ justEqEditor::justEqEditor (justEqProcessor& p)
     emptyAddBandBtn.setVisible (false);
     emptyAddBandBtn.onClick = [this] { addBandChip.triggerClick(); };
 
-    shapeMenu  = std::make_unique<ChoiceMenu> (apvts, justEqProcessor::bandParamId (0, "shape"), "Shape");
+    shapeMenu = std::make_unique<ChoiceMenu> (apvts, justEqProcessor::bandParamId (0, "shape"), "Shape");
     stereoMenu = std::make_unique<ChoiceMenu> (apvts, justEqProcessor::bandParamId (0, "stereo"), "Stereo");
-    slopeMenu  = std::make_unique<ChoiceMenu> (apvts, justEqProcessor::bandParamId (0, "slope"), "Slope");
+    slopeMenu = std::make_unique<ChoiceMenu> (apvts, justEqProcessor::bandParamId (0, "slope"), "Slope");
     shapeMenu->setTooltip ("Filter shape (Bell, Shelves, Butterworth Cuts, Notch, Band Pass, Tilt, All Pass)");
     stereoMenu->setTooltip ("Process Stereo, Left, Right, Mid, or Side only");
     slopeMenu->setTooltip ("Butterworth cut slope (6 to 48 dB/oct)");
@@ -180,7 +212,8 @@ justEqEditor::justEqEditor (justEqProcessor& p)
     setupPill (soloBandButton, "Solo Band", "Audition this band's frequency range", Palette::warn);
     soloBandButton.setClickingTogglesState (false);
     soloBandButton.setVisible (false);
-    soloBandButton.onClick = [this] {
+    soloBandButton.onClick = [this]
+    {
         if (selectedBand >= 0)
         {
             proc.setSoloBand (proc.getSoloBand() == selectedBand ? -1 : selectedBand);
@@ -190,7 +223,8 @@ justEqEditor::justEqEditor (justEqProcessor& p)
 
     setupPill (deleteBandButton, "Delete Band", "Remove the selected EQ band", {});
     deleteBandButton.setVisible (false);
-    deleteBandButton.onClick = [this] {
+    deleteBandButton.onClick = [this]
+    {
         if (selectedBand >= 0)
         {
             proc.deleteBand (selectedBand);
@@ -202,20 +236,23 @@ justEqEditor::justEqEditor (justEqProcessor& p)
     bandExtScToggle.setTooltip ("Trigger this band's dynamic EQ from the DAW's external sidechain input");
     bandDynAutoToggle.setTooltip ("Automatically adapt dynamic threshold to this band's average level");
     bandBypassToggle.setTooltip ("Bypass only this band");
-    bandSpectralToggle.setTooltip ("Spectral dynamics: instead of turning the whole band down, pull down only the narrow "
-                                   "peaks (resonances, whistles, harsh harmonics) inside it. With Ext SC on, duck only the "
-                                   "frequencies where the sidechain plays. Adds ~32 ms latency while in use.");
+    bandSpectralToggle.setTooltip (
+        "Spectral dynamics: instead of turning the whole band down, pull down only the narrow "
+        "peaks (resonances, whistles, harsh harmonics) inside it. With Ext SC on, duck only the "
+        "frequencies where the sidechain plays. Adds ~32 ms latency while in use.");
     addChildComponent (bandSpectralToggle);
     addChildComponent (bandExtScToggle);
     addChildComponent (bandDynAutoToggle);
     addChildComponent (bandBypassToggle);
 
-    kFreq      = std::make_unique<Knob> (apvts, justEqProcessor::bandParamId (0, "freq"), "Freq", fmtHz, false);
-    kGain      = std::make_unique<Knob> (apvts, justEqProcessor::bandParamId (0, "gain"), "Gain", fmtSignedDb, true);
-    kQ         = std::make_unique<Knob> (apvts, justEqProcessor::bandParamId (0, "q"), "Q", fmtQ, false);
-    kDynRange  = std::make_unique<Knob> (apvts, justEqProcessor::bandParamId (0, "dyn_range"), "Dyn Range",
-                                         [] (float v) { return std::fabs (v) < 0.05f ? juce::String ("Off") : fmtSignedDb (v); }, true);
-    kDynThresh = std::make_unique<Knob> (apvts, justEqProcessor::bandParamId (0, "dyn_thresh"), "Dyn Thresh", fmtDb1, false);
+    kFreq = std::make_unique<Knob> (apvts, justEqProcessor::bandParamId (0, "freq"), "Freq", fmtHz, false);
+    kGain = std::make_unique<Knob> (apvts, justEqProcessor::bandParamId (0, "gain"), "Gain", fmtSignedDb, true);
+    kQ = std::make_unique<Knob> (apvts, justEqProcessor::bandParamId (0, "q"), "Q", fmtQ, false);
+    kDynRange = std::make_unique<Knob> (
+        apvts, justEqProcessor::bandParamId (0, "dyn_range"), "Dyn Range",
+        [] (float v) { return std::fabs (v) < 0.05f ? juce::String ("Off") : fmtSignedDb (v); }, true);
+    kDynThresh =
+        std::make_unique<Knob> (apvts, justEqProcessor::bandParamId (0, "dyn_thresh"), "Dyn Thresh", fmtDb1, false);
     for (auto* k : { kFreq.get(), kGain.get(), kQ.get(), kDynRange.get(), kDynThresh.get() })
     {
         k->setTooltip ("Drag up/down (Shift = fine), double-click to reset, double-click value to type");
@@ -225,7 +262,8 @@ justEqEditor::justEqEditor (justEqProcessor& p)
     // ---- Mix page
     mixView.setTooltip ("Every justEq track on this computer. Warm = where this track hides the other one, "
                         "pink = where it hides this one. Click a track to target it with Smart Unmask.");
-    mixView.onPickTarget = [this] (const juce::String& name) {
+    mixView.onPickTarget = [this] (const juce::String& name)
+    {
         proc.setUnmaskPeer (name);
         mixView.update (proc.mixSnapshot(), proc.getUnmaskPeer());
         refreshControls();
@@ -237,13 +275,16 @@ justEqEditor::justEqEditor (justEqProcessor& p)
     profileMenu->setTooltip ("What Smart Learn should assume it is hearing (Auto classifies it from audio)");
     addChildComponent (*profileMenu);
 
-    setupPill (matchButton, "Match Reference", "Pick a reference track: after Learn, justEq fits editable parametric bands to match its tonal curve", {});
+    setupPill (matchButton, "Match Reference",
+               "Pick a reference track: after Learn, justEq fits editable parametric bands to match its tonal curve",
+               {});
     matchButton.setVisible (false);
     matchButton.onClick = [this] { chooseReference(); };
 
     setupPill (unmaskTargetButton, "Unmask Target",
                "Smart Unmask target: carve against the External Sidechain, or against another justEq instance "
-               "(no sidechain routing needed). Then press Learn while both tracks play.", {});
+               "(no sidechain routing needed). Then press Learn while both tracks play.",
+               {});
     unmaskTargetButton.setVisible (false);
     unmaskTargetButton.onClick = [this] { showUnmaskTargetMenu(); };
 
@@ -252,10 +293,10 @@ justEqEditor::justEqEditor (justEqProcessor& p)
     addChildComponent (*kIntensity);
 
     // ---- Output page controls
-    phaseMenu  = std::make_unique<ChoiceMenu> (apvts, "phase_mode", "Phase");
+    phaseMenu = std::make_unique<ChoiceMenu> (apvts, "phase_mode", "Phase");
     listenMenu = std::make_unique<ChoiceMenu> (apvts, "listen", "Listen");
-    tiltMenu   = std::make_unique<ChoiceMenu> (apvts, "analyzer_tilt", "Tilt");
-    rangeMenu  = std::make_unique<ChoiceMenu> (apvts, "display_range", "Scale");
+    tiltMenu = std::make_unique<ChoiceMenu> (apvts, "analyzer_tilt", "Tilt");
+    rangeMenu = std::make_unique<ChoiceMenu> (apvts, "display_range", "Scale");
     resolutionMenu = std::make_unique<ChoiceMenu> (apvts, "linear_res", "Res");
     resolutionMenu->setTooltip ("Linear Phase resolution: Low (~96 ms latency, looser low end), Medium (~181 ms) or "
                                 "High (~352 ms, sharpest low cuts) at 44.1 / 48 kHz");
@@ -266,7 +307,8 @@ justEqEditor::justEqEditor (justEqProcessor& p)
     addChildComponent (*characterMenu);
     phaseMenu->setTooltip ("Zero Latency (0 smp, analog-matched curves), Natural Phase (2x oversampling, 23 smp) "
                            "or Linear Phase (no phase shift at all, ~180 ms latency: mastering & multi-mic)");
-    listenMenu->setTooltip ("Output, Delta (hear only what the EQ adds/removes), or Sidechain (hear the external SC input)");
+    listenMenu->setTooltip (
+        "Output, Delta (hear only what the EQ adds/removes), or Sidechain (hear the external SC input)");
     tiltMenu->setTooltip ("Spectrum visual tilt around 1 kHz (4.5 dB/oct matches balanced mixes)");
     rangeMenu->setTooltip ("Vertical dB scale of the EQ display");
     addChildComponent (*phaseMenu);
@@ -274,13 +316,15 @@ justEqEditor::justEqEditor (justEqProcessor& p)
     addChildComponent (*tiltMenu);
     addChildComponent (*rangeMenu);
 
-    setupToggle (invertToggle, "invert", "Flip every band's boost/cut polarity and dynamic direction", invertAttachment);
+    setupToggle (invertToggle, "invert", "Flip every band's boost/cut polarity and dynamic direction",
+                 invertAttachment);
 
-    kInputGain  = std::make_unique<Knob> (apvts, "input_gain",  "Input",      fmtSignedDb, true);
-    kOutputGain = std::make_unique<Knob> (apvts, "output_gain", "Output",     fmtSignedDb, true);
-    kGainScale  = std::make_unique<Knob> (apvts, "gain_scale",  "Gain Scale", fmtPct,      false);
-    kTame       = std::make_unique<Knob> (apvts, "tame", "Tame",
-                                          [] (float v) { return v < 0.05f ? juce::String ("Off") : juce::String (v, 1) + " dB"; }, false);
+    kInputGain = std::make_unique<Knob> (apvts, "input_gain", "Input", fmtSignedDb, true);
+    kOutputGain = std::make_unique<Knob> (apvts, "output_gain", "Output", fmtSignedDb, true);
+    kGainScale = std::make_unique<Knob> (apvts, "gain_scale", "Gain Scale", fmtPct, false);
+    kTame = std::make_unique<Knob> (
+        apvts, "tame", "Tame", [] (float v) { return v < 0.05f ? juce::String ("Off") : juce::String (v, 1) + " dB"; },
+        false);
     for (auto* k : { kInputGain.get(), kOutputGain.get(), kGainScale.get(), kTame.get() })
     {
         k->setTooltip ("Drag up/down (Shift = fine), double-click to reset, double-click value to type");
@@ -307,7 +351,8 @@ justEqEditor::~justEqEditor()
     setLookAndFeel (nullptr);
 }
 
-void justEqEditor::setupPill (PillButton& b, const juce::String& name, const juce::String& tooltip, juce::Colour onColour)
+void justEqEditor::setupPill (PillButton& b, const juce::String& name, const juce::String& tooltip,
+                              juce::Colour onColour)
 {
     b.setName (name);
     b.setTitle (name);
@@ -333,14 +378,13 @@ void justEqEditor::setupToggle (juce::ToggleButton& t, const char* paramId, cons
 
 juce::String justEqEditor::learnButtonText() const
 {
-    return ! proc.isLearning() ? "Learn" : proc.canFinishLearn() ? "Finish" : "Cancel";
+    return !proc.isLearning() ? "Learn" : proc.canFinishLearn() ? "Finish" : "Cancel";
 }
 
 void justEqEditor::ensureValidSelection()
 {
     const auto t = proc.getTelemetry();
-    if (selectedBand >= 0 && selectedBand < kMaxBands && t.params.bands[(std::size_t) selectedBand].active)
-        return;
+    if (selectedBand >= 0 && selectedBand < kMaxBands && t.params.bands[(std::size_t) selectedBand].active) return;
 
     selectedBand = -1;
     for (int i = 0; i < kMaxBands; ++i)
@@ -352,8 +396,7 @@ void justEqEditor::ensureValidSelection()
         }
     }
     canvas.setSelectedBand (selectedBand);
-    if (selectedBand >= 0)
-        rebindBandInspector (selectedBand);
+    if (selectedBand >= 0) rebindBandInspector (selectedBand);
 }
 
 void justEqEditor::selectBand (int bandIdx)
@@ -377,8 +420,7 @@ void justEqEditor::selectBand (int bandIdx)
 
 void justEqEditor::rebindBandInspector (int bandIdx)
 {
-    if (bandIdx < 0 || bandIdx >= kMaxBands || bandIdx == boundBand)
-        return;
+    if (bandIdx < 0 || bandIdx >= kMaxBands || bandIdx == boundBand) return;
     boundBand = bandIdx;
     auto& apvts = proc.parameters();
 
@@ -390,15 +432,20 @@ void justEqEditor::rebindBandInspector (int bandIdx)
     bandDynAutoAtt.reset();
     bandBypassAtt.reset();
     bandSpectralAtt.reset();
-    bandExtScAtt   = std::make_unique<juce::ButtonParameterAttachment> (*apvts.getParameter (justEqProcessor::bandParamId (bandIdx, "dyn_ext_sc")), bandExtScToggle, apvts.undoManager);
-    bandDynAutoAtt = std::make_unique<juce::ButtonParameterAttachment> (*apvts.getParameter (justEqProcessor::bandParamId (bandIdx, "dyn_auto")),   bandDynAutoToggle, apvts.undoManager);
-    bandBypassAtt  = std::make_unique<juce::ButtonParameterAttachment> (*apvts.getParameter (justEqProcessor::bandParamId (bandIdx, "bypass")),     bandBypassToggle, apvts.undoManager);
-    bandSpectralAtt = std::make_unique<juce::ButtonParameterAttachment> (*apvts.getParameter (justEqProcessor::bandParamId (bandIdx, "dyn_spectral")), bandSpectralToggle, apvts.undoManager);
+    bandExtScAtt = std::make_unique<juce::ButtonParameterAttachment> (
+        *apvts.getParameter (justEqProcessor::bandParamId (bandIdx, "dyn_ext_sc")), bandExtScToggle, apvts.undoManager);
+    bandDynAutoAtt = std::make_unique<juce::ButtonParameterAttachment> (
+        *apvts.getParameter (justEqProcessor::bandParamId (bandIdx, "dyn_auto")), bandDynAutoToggle, apvts.undoManager);
+    bandBypassAtt = std::make_unique<juce::ButtonParameterAttachment> (
+        *apvts.getParameter (justEqProcessor::bandParamId (bandIdx, "bypass")), bandBypassToggle, apvts.undoManager);
+    bandSpectralAtt = std::make_unique<juce::ButtonParameterAttachment> (
+        *apvts.getParameter (justEqProcessor::bandParamId (bandIdx, "dyn_spectral")), bandSpectralToggle,
+        apvts.undoManager);
 
-    kFreq->rebind      (apvts, justEqProcessor::bandParamId (bandIdx, "freq"));
-    kGain->rebind      (apvts, justEqProcessor::bandParamId (bandIdx, "gain"));
-    kQ->rebind         (apvts, justEqProcessor::bandParamId (bandIdx, "q"));
-    kDynRange->rebind  (apvts, justEqProcessor::bandParamId (bandIdx, "dyn_range"));
+    kFreq->rebind (apvts, justEqProcessor::bandParamId (bandIdx, "freq"));
+    kGain->rebind (apvts, justEqProcessor::bandParamId (bandIdx, "gain"));
+    kQ->rebind (apvts, justEqProcessor::bandParamId (bandIdx, "q"));
+    kDynRange->rebind (apvts, justEqProcessor::bandParamId (bandIdx, "dyn_range"));
     kDynThresh->rebind (apvts, justEqProcessor::bandParamId (bandIdx, "dyn_thresh"));
 
     const auto bandCol = Palette::forBand (bandIdx);
@@ -412,17 +459,16 @@ void justEqEditor::showPage (Page pg)
     for (int i = 0; i < 4; ++i)
         pageTabs[(std::size_t) i]->setToggleState ((int) pg == i, juce::dontSendNotification);
     mixView.setVisible (pg == Page::Mix);
-    if (pg == Page::Mix)
-        mixView.update (proc.mixSnapshot(), proc.getUnmaskPeer());
+    if (pg == Page::Mix) mixView.update (proc.mixSnapshot(), proc.getUnmaskPeer());
 
-    const bool hasBand = (selectedBand >= 0 && selectedBand < kMaxBands
-                          && lastTel.params.bands[(std::size_t) selectedBand].active);
+    const bool hasBand =
+        (selectedBand >= 0 && selectedBand < kMaxBands && lastTel.params.bands[(std::size_t) selectedBand].active);
     const bool showBandControls = (pg == Page::Band && hasBand);
-    const bool showCutSlope = showBandControls
-        && (lastTel.params.bands[(std::size_t) selectedBand].shape == BandShape::LowCut
-            || lastTel.params.bands[(std::size_t) selectedBand].shape == BandShape::HighCut);
+    const bool showCutSlope =
+        showBandControls && (lastTel.params.bands[(std::size_t) selectedBand].shape == BandShape::LowCut ||
+                             lastTel.params.bands[(std::size_t) selectedBand].shape == BandShape::HighCut);
 
-    emptyAddBandBtn.setVisible (pg == Page::Band && ! hasBand);
+    emptyAddBandBtn.setVisible (pg == Page::Band && !hasBand);
     shapeMenu->setVisible (showBandControls);
     stereoMenu->setVisible (showBandControls);
     slopeMenu->setVisible (showCutSlope);
@@ -457,17 +503,19 @@ void justEqEditor::showPage (Page pg)
 void justEqEditor::chooseReference()
 {
     juce::Component::SafePointer<justEqEditor> safe (this);
-    referenceChooser = std::make_unique<juce::FileChooser> ("Choose a reference audio file", juce::File(), "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg");
+    referenceChooser = std::make_unique<juce::FileChooser> ("Choose a reference audio file", juce::File(),
+                                                            "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg");
     referenceChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                                   [safe] (const juce::FileChooser& fc) {
-        if (safe == nullptr || ! fc.getResult().existsAsFile())
-            return;
-        const auto msg = safe->proc.matchReference (fc.getResult());
-        safe->ensureValidSelection();
-        safe->refreshControls();
-        if (! msg.startsWith ("Matched "))
-            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Match Reference", msg);
-    });
+                                   [safe] (const juce::FileChooser& fc)
+                                   {
+                                       if (safe == nullptr || !fc.getResult().existsAsFile()) return;
+                                       const auto msg = safe->proc.matchReference (fc.getResult());
+                                       safe->ensureValidSelection();
+                                       safe->refreshControls();
+                                       if (!msg.startsWith ("Matched "))
+                                           juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon,
+                                                                                   "Match Reference", msg);
+                                   });
 }
 
 juce::String justEqEditor::unmaskTargetText() const
@@ -480,24 +528,24 @@ void justEqEditor::showUnmaskTargetMenu()
 {
     const auto current = proc.getUnmaskPeer();
     auto names = proc.peerNames();
-    if (current.isNotEmpty() && ! names.contains (current))
+    if (current.isNotEmpty() && !names.contains (current))
         names.add (current); // keep a saved target visible even while that track is closed
 
     juce::PopupMenu menu;
     menu.addItem (1, "External Sidechain", true, current.isEmpty());
     menu.addSectionHeader ("Other justEq instances");
-    if (names.isEmpty())
-        menu.addItem (2, "None open right now", false, false);
+    if (names.isEmpty()) menu.addItem (2, "None open right now", false, false);
     for (int i = 0; i < names.size(); ++i)
         menu.addItem (100 + i, names[i], true, names[i] == current);
 
     juce::Component::SafePointer<justEqEditor> safe (this);
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&unmaskTargetButton),
-                        [safe, names] (int result) {
-        if (safe == nullptr || result == 0) return;
-        safe->proc.setUnmaskPeer (result == 1 ? juce::String() : names[result - 100]);
-        safe->refreshControls();
-    });
+                        [safe, names] (int result)
+                        {
+                            if (safe == nullptr || result == 0) return;
+                            safe->proc.setUnmaskPeer (result == 1 ? juce::String() : names[result - 100]);
+                            safe->refreshControls();
+                        });
 }
 
 void justEqEditor::showPresetMenu()
@@ -519,40 +567,45 @@ void justEqEditor::showPresetMenu()
     menu.addItem (901, "Show Preset Folder", folder.isDirectory());
 
     juce::Component::SafePointer<justEqEditor> safe (this);
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&presetButton),
-                        [safe, userFiles, folder] (int result) {
-        if (safe == nullptr) return;
-        if (result >= 1 && result <= safe->proc.getNumPrograms())
+    menu.showMenuAsync (
+        juce::PopupMenu::Options().withTargetComponent (&presetButton),
+        [safe, userFiles, folder] (int result)
         {
-            safe->proc.selectFactoryPreset (result - 1);
-        }
-        else if (result >= 1000 && result - 1000 < userFiles.size())
-        {
-            if (! safe->proc.loadUserPreset (userFiles[result - 1000]))
-                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "justEq",
-                                                        "Could not load that preset file.");
-        }
-        else if (result == 900)
-        {
-            folder.createDirectory();
-            safe->presetChooser = std::make_unique<juce::FileChooser> ("Save justEq preset", folder.getChildFile ("My EQ.jeqpreset"), "*.jeqpreset");
-            safe->presetChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting,
-                                              [safe] (const juce::FileChooser& fc) {
-                if (safe == nullptr) return;
-                const auto file = fc.getResult();
-                if (file != juce::File() && ! safe->proc.saveUserPreset (file.withFileExtension ("jeqpreset")))
+            if (safe == nullptr) return;
+            if (result >= 1 && result <= safe->proc.getNumPrograms())
+            {
+                safe->proc.selectFactoryPreset (result - 1);
+            }
+            else if (result >= 1000 && result - 1000 < userFiles.size())
+            {
+                if (!safe->proc.loadUserPreset (userFiles[result - 1000]))
                     juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "justEq",
-                                                            "Could not save the preset file.");
-                safe->refreshControls();
-            });
-        }
-        else if (result == 901)
-        {
-            folder.revealToUser();
-        }
-        safe->ensureValidSelection();
-        safe->refreshControls();
-    });
+                                                            "Could not load that preset file.");
+            }
+            else if (result == 900)
+            {
+                folder.createDirectory();
+                safe->presetChooser = std::make_unique<juce::FileChooser> (
+                    "Save justEq preset", folder.getChildFile ("My EQ.jeqpreset"), "*.jeqpreset");
+                safe->presetChooser->launchAsync (
+                    juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting,
+                    [safe] (const juce::FileChooser& fc)
+                    {
+                        if (safe == nullptr) return;
+                        const auto file = fc.getResult();
+                        if (file != juce::File() && !safe->proc.saveUserPreset (file.withFileExtension ("jeqpreset")))
+                            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "justEq",
+                                                                    "Could not save the preset file.");
+                        safe->refreshControls();
+                    });
+            }
+            else if (result == 901)
+            {
+                folder.revealToUser();
+            }
+            safe->ensureValidSelection();
+            safe->refreshControls();
+        });
 }
 
 void justEqEditor::resized()
@@ -562,7 +615,8 @@ void justEqEditor::resized()
     // 1. Top bar
     auto top = r.removeFromTop (40);
     topRow = top;
-    wordmarkArea = juce::Rectangle<int> (wordmarkWidth() + 4, top.getHeight()).withCentre ({ getWidth() / 2, top.getCentreY() });
+    wordmarkArea =
+        juce::Rectangle<int> (wordmarkWidth() + 4, top.getHeight()).withCentre ({ getWidth() / 2, top.getCentreY() });
 
     bypassButton.setBounds (top.removeFromRight (40).withSizeKeepingCentre (40, 40));
     top.removeFromRight (8);
@@ -589,9 +643,11 @@ void justEqEditor::resized()
     r.removeFromTop (12);
     readoutArea = r.removeFromTop (22);
     if (warningButton.isVisible())
-        warningButton.setBounds (readoutArea.removeFromRight (std::min (readoutArea.getWidth() / 2 + 60, warningButton.idealWidth (22))));
+        warningButton.setBounds (
+            readoutArea.removeFromRight (std::min (readoutArea.getWidth() / 2 + 60, warningButton.idealWidth (22))));
     else if (updateButton.isVisible())
-        updateButton.setBounds (readoutArea.removeFromRight (std::min (readoutArea.getWidth() / 2, updateButton.idealWidth (22))));
+        updateButton.setBounds (
+            readoutArea.removeFromRight (std::min (readoutArea.getWidth() / 2, updateButton.idealWidth (22))));
 
     // 3. Full-width Hero EQ Canvas
     r.removeFromTop (8);
@@ -625,8 +681,13 @@ void justEqEditor::resized()
     auto header = card.removeFromTop (42).withSizeKeepingCentre (card.getWidth(), 30);
     cardDividerY = cardArea.getY() + 42;
 
-    auto left = [&header] (juce::Component& c, int w) { c.setBounds (header.removeFromLeft (w)); header.removeFromLeft (8); };
-    auto rightToggle = [&header] (juce::ToggleButton& t) {
+    auto left = [&header] (juce::Component& c, int w)
+    {
+        c.setBounds (header.removeFromLeft (w));
+        header.removeFromLeft (8);
+    };
+    auto rightToggle = [&header] (juce::ToggleButton& t)
+    {
         t.setBounds (header.removeFromRight (DashboardLookAndFeel::toggleWidth (t)));
         header.removeFromRight (16);
     };
@@ -641,8 +702,7 @@ void justEqEditor::resized()
         {
             left (*shapeMenu, shapeMenu->idealWidth());
             left (*stereoMenu, stereoMenu->idealWidth());
-            if (slopeMenu->isVisible())
-                left (*slopeMenu, slopeMenu->idealWidth());
+            if (slopeMenu->isVisible()) left (*slopeMenu, slopeMenu->idealWidth());
 
             deleteBandButton.setBounds (header.removeFromRight (30).withSizeKeepingCentre (30, 30));
             header.removeFromRight (8);
@@ -673,7 +733,8 @@ void justEqEditor::resized()
         left (*profileMenu, profileMenu->idealWidth());
         matchButton.setBounds (header.removeFromRight (matchButton.idealWidth (30)));
         header.removeFromRight (8);
-        unmaskTargetButton.setBounds (header.removeFromRight (std::min (header.getWidth(), unmaskTargetButton.idealWidth (30))));
+        unmaskTargetButton.setBounds (
+            header.removeFromRight (std::min (header.getWidth(), unmaskTargetButton.idealWidth (30))));
 
         auto body = card.withTrimmedTop (8).withTrimmedBottom (8);
         kIntensity->setBounds (body.removeFromLeft (132));
@@ -683,8 +744,7 @@ void justEqEditor::resized()
     else
     {
         left (*phaseMenu, phaseMenu->idealWidth());
-        if (resolutionMenu->isVisible())
-            left (*resolutionMenu, resolutionMenu->idealWidth());
+        if (resolutionMenu->isVisible()) left (*resolutionMenu, resolutionMenu->idealWidth());
         left (*listenMenu, listenMenu->idealWidth());
         left (*tiltMenu, tiltMenu->idealWidth());
         left (*rangeMenu, rangeMenu->idealWidth());
@@ -709,8 +769,9 @@ void justEqEditor::refreshControls()
 
     const bool learning = proc.isLearning();
     learnButton.setButtonText (learnButtonText());
-    learnButton.setIcon (learning && ! proc.canFinishLearn() ? icons::close() : icons::sparkle());
-    learnButton.setColour (juce::TextButton::buttonColourId, learning ? juce::Colours::white.withAlpha (0.14f) : Palette::text);
+    learnButton.setIcon (learning && !proc.canFinishLearn() ? icons::close() : icons::sparkle());
+    learnButton.setColour (juce::TextButton::buttonColourId,
+                           learning ? juce::Colours::white.withAlpha (0.14f) : Palette::text);
     learnButton.setColour (juce::TextButton::textColourOffId, learning ? Palette::text : Palette::bgBottom);
 
     presetButton.setButtonText (proc.presetName());
@@ -748,17 +809,17 @@ void justEqEditor::timerCallback()
         if (lastTel.params.bands[(std::size_t) i].active) activeMask |= (1 << i);
     bool chipsOutOfSync = false;
     for (int i = 0; i < kMaxBands; ++i)
-        if (bandChips[(std::size_t) i]->isVisible() != ((activeMask & (1 << i)) != 0))
-            chipsOutOfSync = true;
+        if (bandChips[(std::size_t) i]->isVisible() != ((activeMask & (1 << i)) != 0)) chipsOutOfSync = true;
 
-    const bool shapeCutChanged = (page == Page::Band && selectedBand >= 0 && selectedBand < kMaxBands
-        && lastTel.params.bands[(std::size_t) selectedBand].active
-        && slopeMenu->isVisible() != (lastTel.params.bands[(std::size_t) selectedBand].shape == BandShape::LowCut
-                                      || lastTel.params.bands[(std::size_t) selectedBand].shape == BandShape::HighCut));
+    const bool shapeCutChanged =
+        (page == Page::Band && selectedBand >= 0 && selectedBand < kMaxBands &&
+         lastTel.params.bands[(std::size_t) selectedBand].active &&
+         slopeMenu->isVisible() != (lastTel.params.bands[(std::size_t) selectedBand].shape == BandShape::LowCut ||
+                                    lastTel.params.bands[(std::size_t) selectedBand].shape == BandShape::HighCut));
 
-    if (learnButton.getButtonText() != learnButtonText() || presetButton.getButtonText() != proc.presetName()
-        || chipsOutOfSync || shapeCutChanged
-        || (page == Page::Output && resolutionMenu->isVisible() != (lastTel.params.phaseMode == PhaseMode::LinearPhase)))
+    if (learnButton.getButtonText() != learnButtonText() || presetButton.getButtonText() != proc.presetName() ||
+        chipsOutOfSync || shapeCutChanged ||
+        (page == Page::Output && resolutionMenu->isVisible() != (lastTel.params.phaseMode == PhaseMode::LinearPhase)))
     {
         refreshControls();
     }
@@ -771,7 +832,7 @@ void justEqEditor::timerCallback()
         const bool hasDyn = usesG && std::fabs (b.dynRangeDb) > 0.05f;
         kGain->setEnabled (usesG);
         kDynRange->setEnabled (usesG);
-        kDynThresh->setEnabled (hasDyn && ! b.dynAuto);
+        kDynThresh->setEnabled (hasDyn && !b.dynAuto);
         bandDynAutoToggle.setEnabled (hasDyn);
         bandExtScToggle.setEnabled (hasDyn);
         bandSpectralToggle.setEnabled (usesG);
@@ -780,13 +841,13 @@ void justEqEditor::timerCallback()
         const float inv = lastTel.params.invert ? -1.0f : 1.0f;
         const float scale = std::max (0.1f, lastTel.params.gainScale);
         kGain->setEffectiveValue (juce::jlimit (-24.0f, 24.0f, b.gainDb + liveDyn / scale * inv),
-                                  usesG && ! b.bypass && ! lastTel.params.bypass && std::fabs (liveDyn) > 0.08f);
+                                  usesG && !b.bypass && !lastTel.params.bypass && std::fabs (liveDyn) > 0.08f);
         soloBandButton.setToggleState (lastTel.soloBand == selectedBand, juce::dontSendNotification);
     }
 
     if (page == Page::Output)
         kTame->setEffectiveValue (juce::jlimit (0.0f, 12.0f, -lastTel.tameDb),
-                                  lastTel.params.tameDb > 0.05f && lastTel.tameDb < -0.1f && ! lastTel.params.bypass);
+                                  lastTel.params.tameDb > 0.05f && lastTel.tameDb < -0.1f && !lastTel.params.bypass);
 
     // Feed live dual-FFT spectra & telemetry to hero canvas
     canvas.updateTelemetry (lastTel);
@@ -805,7 +866,7 @@ void justEqEditor::timerCallback()
     }
 
     const auto newer = updates->newerVersion();
-    const bool showUpdate = warning.text.isEmpty() && newer.isNotEmpty() && ! justeq::UpdateCheck::wasDismissed (newer);
+    const bool showUpdate = warning.text.isEmpty() && newer.isNotEmpty() && !justeq::UpdateCheck::wasDismissed (newer);
     if (showUpdate != updateButton.isVisible())
     {
         updateButton.setButtonText ("justEq " + newer + " is out");
@@ -814,8 +875,7 @@ void justEqEditor::timerCallback()
     }
 
     repaint (readoutArea);
-    if (page == Page::Ai)
-        repaint (aiStatusArea);
+    if (page == Page::Ai) repaint (aiStatusArea);
     if (page == Page::Mix && ++mixTick % 6 == 0) // 5 Hz is plenty for slow-moving mix spectra
         mixView.update (proc.mixSnapshot(), proc.getUnmaskPeer());
 }
@@ -831,7 +891,8 @@ void justEqEditor::paint (juce::Graphics& g)
     g.setFont (wordmarkLight());
     g.drawSingleLineText ("just", wx, baseline);
     g.setFont (wordmarkBold());
-    g.drawSingleLineText ("Eq", wx + juce::roundToInt (juce::GlyphArrangement::getStringWidth (wordmarkLight(), "just")), baseline);
+    g.drawSingleLineText (
+        "Eq", wx + juce::roundToInt (juce::GlyphArrangement::getStringWidth (wordmarkLight(), "just")), baseline);
 
     // Pill container behind tabs
     {
@@ -857,29 +918,31 @@ void justEqEditor::paint (juce::Graphics& g)
     {
         auto a = readoutArea;
         const bool hasSignal = lastTel.inputLufs > -68.0f;
-        auto item = [&] (const juce::String& caption, const juce::String& value, juce::Colour valCol) {
+        auto item = [&] (const juce::String& caption, const juce::String& value, juce::Colour valCol)
+        {
             g.setFont (capsFont (10.0f));
             g.setColour (Palette::dim);
             const int cw = (int) std::ceil (juce::GlyphArrangement::getStringWidth (capsFont (10.0f), caption)) + 9;
             g.drawText (caption, a.removeFromLeft (cw), juce::Justification::centredLeft, false);
             g.setFont (font (Weight::Regular, 13.5f));
             g.setColour (valCol);
-            const int vw = (int) std::ceil (juce::GlyphArrangement::getStringWidth (font (Weight::Regular, 13.5f), value)) + 24;
+            const int vw =
+                (int) std::ceil (juce::GlyphArrangement::getStringWidth (font (Weight::Regular, 13.5f), value)) + 24;
             g.drawText (value, a.removeFromLeft (vw), juce::Justification::centredLeft, false);
         };
 
-        item ("INPUT",  hasSignal ? juce::String (lastTel.inputLufs, 1) + " LUFS" : "--", hasSignal ? Palette::text : Palette::faint);
-        item ("OUTPUT", hasSignal ? juce::String (lastTel.outputLufsEst, 1) + " LUFS" : "--", hasSignal ? Palette::text : Palette::faint);
-        if (lastTel.params.autoGain && hasSignal)
-            item ("AUTO", fmtSignedDb (lastTel.autoGainDb), Palette::accentTo);
-        if (lastTel.sidechainActive)
-            item ("SIDECHAIN", "ACTIVE", Palette::scLine);
+        item ("INPUT", hasSignal ? juce::String (lastTel.inputLufs, 1) + " LUFS" : "--",
+              hasSignal ? Palette::text : Palette::faint);
+        item ("OUTPUT", hasSignal ? juce::String (lastTel.outputLufsEst, 1) + " LUFS" : "--",
+              hasSignal ? Palette::text : Palette::faint);
+        if (lastTel.params.autoGain && hasSignal) item ("AUTO", fmtSignedDb (lastTel.autoGainDb), Palette::accentTo);
+        if (lastTel.sidechainActive) item ("SIDECHAIN", "ACTIVE", Palette::scLine);
 
-        if (! warningButton.isVisible() && ! updateButton.isVisible())
+        if (!warningButton.isVisible() && !updateButton.isVisible())
         {
-            const juce::String ph = juce::String (phaseModeName (lastTel.params.phaseMode)).toUpperCase()
-                                  + (justeq::SpectralDynamics::isUsed (lastTel.params) ? " + SPECTRAL" : "")
-                                  + "  (" + juce::String (lastTel.latencySamples) + " SMP)";
+            const juce::String ph = juce::String (phaseModeName (lastTel.params.phaseMode)).toUpperCase() +
+                                    (justeq::SpectralDynamics::isUsed (lastTel.params) ? " + SPECTRAL" : "") + "  (" +
+                                    juce::String (lastTel.latencySamples) + " SMP)";
             g.setFont (capsFont (10.0f));
             g.setColour (Palette::faint);
             g.drawText (ph, readoutArea, juce::Justification::centredRight, false);
@@ -892,8 +955,8 @@ void justEqEditor::paint (juce::Graphics& g)
         auto body = cardArea.withTop (cardDividerY + 1).reduced (24, 10);
         g.setFont (font (Weight::Regular, 13.5f));
         g.setColour (Palette::dim);
-        g.drawText ("No active EQ bands yet. Double-click the spectrum above, click + Add Band, or press Learn.",
-                    body, juce::Justification::centred, true);
+        g.drawText ("No active EQ bands yet. Double-click the spectrum above, click + Add Band, or press Learn.", body,
+                    juce::Justification::centred, true);
     }
 
     // Mix page header
@@ -902,7 +965,8 @@ void justEqEditor::paint (juce::Graphics& g)
         auto h = cardArea.withHeight (42).reduced (24, 0);
         g.setFont (capsFont (10.0f));
         g.setColour (Palette::dim);
-        g.drawText ("MIX  " + dot() + "  " + proc.instanceName().toUpperCase() + "  VS EVERY JUSTEQ ON THIS COMPUTER", h, juce::Justification::centredLeft, true);
+        g.drawText ("MIX  " + dot() + "  " + proc.instanceName().toUpperCase() + "  VS EVERY JUSTEQ ON THIS COMPUTER",
+                    h, juce::Justification::centredLeft, true);
         g.setColour (Palette::scLine);
         g.drawText ("LOWER: IT HIDES THIS", h.removeFromRight (150), juce::Justification::centredRight, false);
         g.setColour (Palette::collision);
@@ -920,7 +984,9 @@ void justEqEditor::paint (juce::Graphics& g)
         const auto summary = proc.statusLine();
         g.setFont (font (Weight::Regular, 14.0f));
         g.setColour (summary.isNotEmpty() ? Palette::text : Palette::faint);
-        g.drawFittedText (summary.isNotEmpty() ? summary : "Play audio and press Learn (or route an External Sidechain to Smart Unmask).",
+        g.drawFittedText (summary.isNotEmpty()
+                              ? summary
+                              : "Play audio and press Learn (or route an External Sidechain to Smart Unmask).",
                           a.removeFromTop (22), juce::Justification::centredLeft, 1);
 
         const auto why = proc.explanation();
@@ -934,8 +1000,8 @@ void justEqEditor::paint (juce::Graphics& g)
         {
             g.setFont (font (Weight::Regular, 12.2f));
             g.setColour (Palette::dim);
-            g.drawText ("Hearing: " + juce::String (profileName (lastTel.detectedProfile))
-                            + dot() + "crest " + juce::String (lastTel.crestDb, 1) + " dB",
+            g.drawText ("Hearing: " + juce::String (profileName (lastTel.detectedProfile)) + dot() + "crest " +
+                            juce::String (lastTel.crestDb, 1) + " dB",
                         a.removeFromTop (28), juce::Justification::centredLeft, false);
         }
     }
@@ -950,16 +1016,20 @@ void justEqEditor::paint (juce::Graphics& g)
 
         g.setFont (font (Weight::Regular, 12.5f));
         g.setColour (Palette::text.withAlpha (0.85f));
-        const juce::String line1 = lastTel.params.phaseMode == PhaseMode::LinearPhase
-            ? ("Linear-phase FIR of the exact analog curves" + dot() + juce::String (lastTel.latencySamples) + " samples PDC" + dot() + "dynamics on zero-latency SVFs")
+        const juce::String line1 =
+            lastTel.params.phaseMode == PhaseMode::LinearPhase
+                ? ("Linear-phase FIR of the exact analog curves" + dot() + juce::String (lastTel.latencySamples) +
+                   " samples PDC" + dot() + "dynamics on zero-latency SVFs")
             : lastTel.params.phaseMode == PhaseMode::NaturalPhase
-            ? ("64-bit TPT SVF" + dot() + "2x linear-phase oversampling (23 samples PDC, zero Nyquist cramping)")
-            : ("64-bit TPT SVF" + dot() + "analog-matched, cramp-free curves (0 samples PDC, click-free dynamic EQ)");
+                ? ("64-bit TPT SVF" + dot() + "2x linear-phase oversampling (23 samples PDC, zero Nyquist cramping)")
+                : ("64-bit TPT SVF" + dot() +
+                   "analog-matched, cramp-free curves (0 samples PDC, click-free dynamic EQ)");
         g.drawFittedText (line1, a.removeFromTop (24), juce::Justification::centredLeft, 2);
 
         g.setFont (font (Weight::Regular, 11.8f));
         g.setColour (Palette::dim);
-        g.drawFittedText ("Use Gain Scale to dial back or exaggerate all active bands together, or Listen > Delta to audition your EQ moves in isolation.",
+        g.drawFittedText ("Use Gain Scale to dial back or exaggerate all active bands together, or Listen > Delta to "
+                          "audition your EQ moves in isolation.",
                           a.removeFromTop (38), juce::Justification::topLeft, 3, 1.0f);
     }
 }

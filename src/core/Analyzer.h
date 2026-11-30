@@ -11,10 +11,10 @@ namespace justeq
     Match Reference curve fitting, and External Sidechain Unmasking. */
 constexpr std::size_t kThirdOctBands = 31;
 
-inline constexpr std::array<float, kThirdOctBands> kThirdOctHz {
-    20.0f, 25.0f, 31.5f, 40.0f, 50.0f, 63.0f, 80.0f, 100.0f, 125.0f, 160.0f,
-    200.0f, 250.0f, 315.0f, 400.0f, 500.0f, 630.0f, 800.0f, 1000.0f, 1250.0f, 1600.0f,
-    2000.0f, 2500.0f, 3150.0f, 4000.0f, 5000.0f, 6300.0f, 8000.0f, 10000.0f, 12500.0f, 16000.0f, 20000.0f
+inline constexpr std::array<float, kThirdOctBands> kThirdOctHz{
+    20.0f,   25.0f,   31.5f,   40.0f,   50.0f,   63.0f,    80.0f,    100.0f,   125.0f,  160.0f,  200.0f,
+    250.0f,  315.0f,  400.0f,  500.0f,  630.0f,  800.0f,   1000.0f,  1250.0f,  1600.0f, 2000.0f, 2500.0f,
+    3150.0f, 4000.0f, 5000.0f, 6300.0f, 8000.0f, 10000.0f, 12500.0f, 16000.0f, 20000.0f
 };
 
 /** 26-dimensional acoustic descriptor matching the real-stem Source Classifier trained on MUSDB18-HQ + Slakh2100. */
@@ -39,7 +39,7 @@ struct SignalFeatures
     float highEnergyRatio = 0.15f;
     float stereoWidth = 0.10f;
 
-    std::array<float, kBands> bandShapeDb { -9.0f, -9.0f, -9.0f, -9.0f, -9.0f, -9.0f, -9.0f, -9.0f };
+    std::array<float, kBands> bandShapeDb{ -9.0f, -9.0f, -9.0f, -9.0f, -9.0f, -9.0f, -9.0f, -9.0f };
     float spectralFlux = 1.0f;
     float zcrMean = 1.0f;
     float zcrSpread = 0.3f;
@@ -50,14 +50,11 @@ struct SignalFeatures
 
     std::array<float, kDim> toVector() const
     {
-        return {
-            lufsIntegrated, peakDb, rmsP90Db, rmsP50Db, rmsP10Db,
-            crestDb, dynamicSpreadDb, transientDensity, attackSharpness, decayRate,
-            subEnergyRatio, midEnergyRatio, highEnergyRatio, stereoWidth,
-            bandShapeDb[0], bandShapeDb[1], bandShapeDb[2], bandShapeDb[3],
-            bandShapeDb[4], bandShapeDb[5], bandShapeDb[6], bandShapeDb[7],
-            spectralFlux, zcrMean, zcrSpread, modulationDb
-        };
+        return { lufsIntegrated,  peakDb,           rmsP90Db,        rmsP50Db,       rmsP10Db,       crestDb,
+                 dynamicSpreadDb, transientDensity, attackSharpness, decayRate,      subEnergyRatio, midEnergyRatio,
+                 highEnergyRatio, stereoWidth,      bandShapeDb[0],  bandShapeDb[1], bandShapeDb[2], bandShapeDb[3],
+                 bandShapeDb[4],  bandShapeDb[5],   bandShapeDb[6],  bandShapeDb[7], spectralFlux,   zcrMean,
+                 zcrSpread,       modulationDb };
     }
 };
 
@@ -72,11 +69,11 @@ struct ResonancePeak
 struct SpectralProfile
 {
     /** Mean dB level per 1/3-octave band, normalized so mean across 125 Hz..8 kHz == 0 dB. */
-    std::array<float, kThirdOctBands> bandRelDb {};
+    std::array<float, kThirdOctBands> bandRelDb{};
     /** Absolute mean dB level per 1/3-octave band (dBFS). */
-    std::array<float, kThirdOctBands> bandAbsDb {};
+    std::array<float, kThirdOctBands> bandAbsDb{};
     /** Temporal crest (P90 - P50 in dB) per 1/3-octave band: high = intermittent mud/sibilance. */
-    std::array<float, kThirdOctBands> bandCrestDb {};
+    std::array<float, kThirdOctBands> bandCrestDb{};
     /** Top narrowband resonant peaks detected in 120 Hz..12 kHz (sorted by prominence). */
     std::vector<ResonancePeak> resonances;
     float broadbandMeanDb = -70.0f;
@@ -134,7 +131,7 @@ private:
         float highSq = 0.0f;
         float midChanSq = 0.0f;
         float sideChanSq = 0.0f;
-        std::array<float, SignalFeatures::kBands> bandSq {};
+        std::array<float, SignalFeatures::kBands> bandSq{};
         int zeroCrossings = 0;
     };
 
@@ -145,14 +142,14 @@ private:
     double sr = 48000.0;
     int samplesPerFrame = 480;
     int sampleCountInFrame = 0;
-    FrameStats current {};
+    FrameStats current{};
 
     BiquadD kwShelfL, kwShelfR, kwHpL, kwHpR;
     BiquadD lpSub, bpMidHp, bpMidLp, hpHigh;
-    std::array<BiquadD, SignalFeatures::kBands> bandFilters {};
+    std::array<BiquadD, SignalFeatures::kBands> bandFilters{};
     double lastMid = 0.0;
 
-    std::array<FrameStats, kRingSize> ring {};
+    std::array<FrameStats, kRingSize> ring{};
     std::size_t ringWrite = 0;
     std::size_t ringFilled = 0;
     std::vector<FrameStats> learnFrames;

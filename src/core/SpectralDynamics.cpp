@@ -8,11 +8,9 @@ namespace justeq
 {
 bool SpectralDynamics::isUsed (const EqParams& p)
 {
-    if (p.tameDb > 0.05f)
-        return true;
+    if (p.tameDb > 0.05f) return true;
     for (const auto& b : p.bands)
-        if (b.active && b.dynSpectral && shapeUsesGain (b.shape))
-            return true;
+        if (b.active && b.dynSpectral && shapeUsesGain (b.shape)) return true;
     return false;
 }
 
@@ -27,7 +25,8 @@ void SpectralDynamics::prepare (double sampleRate)
     ringSize = 4 * fftSize;
     ringMask = ringSize - 1;
     int order = 0;
-    while ((1 << order) < fftSize) ++order;
+    while ((1 << order) < fftSize)
+        ++order;
     fft.init (order);
 
     window.resize ((std::size_t) frame);
@@ -110,7 +109,7 @@ void SpectralDynamics::setParams (const EqParams& p)
             for (int k = 0; k < bins; ++k)
             {
                 const double f = std::max (binHz, (double) k * binHz);
-                const double lo = std::clamp (std::log2 (f / 30.0), 0.0, 1.0);   // 30 -> 60 Hz
+                const double lo = std::clamp (std::log2 (f / 30.0), 0.0, 1.0); // 30 -> 60 Hz
                 const double hi = std::clamp (std::log2 (20000.0 / f) / std::log2 (20000.0 / 16000.0), 0.0, 1.0);
                 t.weight[(std::size_t) k] = (float) (lo * hi);
             }
@@ -123,25 +122,41 @@ void SpectralDynamics::setParams (const EqParams& p)
     {
         const auto& bp = p.bands[(std::size_t) i];
         auto& b = bands[(std::size_t) i];
-        b.on = bp.active && ! bp.bypass && bp.dynSpectral && shapeUsesGain (bp.shape) && std::fabs (bp.dynRangeDb) > 0.05f;
-        if (! b.on)
-            continue;
+        b.on =
+            bp.active && !bp.bypass && bp.dynSpectral && shapeUsesGain (bp.shape) && std::fabs (bp.dynRangeDb) > 0.05f;
+        if (!b.on) continue;
         b.depthDb = -std::fabs (bp.dynRangeDb) * p.gainScale; // spectral mode only ever pulls peaks down
         b.extSc = bp.dynExtSc;
         b.autoThresh = bp.dynAuto;
         b.threshDb = bp.dynThreshDb;
         switch (bp.stereo)
         {
-            case BandStereo::Left:   b.detLane = 1; b.gainLane = 0; break;
-            case BandStereo::Right:  b.detLane = 2; b.gainLane = 1; break;
-            case BandStereo::Mid:    b.detLane = 3; b.gainLane = 2; break;
-            case BandStereo::Side:   b.detLane = 4; b.gainLane = 3; break;
-            case BandStereo::Stereo: b.detLane = 0; b.gainLane = -1; break;
+        case BandStereo::Left:
+            b.detLane = 1;
+            b.gainLane = 0;
+            break;
+        case BandStereo::Right:
+            b.detLane = 2;
+            b.gainLane = 1;
+            break;
+        case BandStereo::Mid:
+            b.detLane = 3;
+            b.gainLane = 2;
+            break;
+        case BandStereo::Side:
+            b.detLane = 4;
+            b.gainLane = 3;
+            break;
+        case BandStereo::Stereo:
+            b.detLane = 0;
+            b.gainLane = -1;
+            break;
         }
         detUsed[(std::size_t) b.detLane] = true;
         anyExtSc = anyExtSc || b.extSc;
 
-        if (std::fabs (bp.freqHz - b.freq) < 0.001f * bp.freqHz && std::fabs (bp.q - b.q) < 0.001f && (int) bp.shape == b.shape)
+        if (std::fabs (bp.freqHz - b.freq) < 0.001f * bp.freqHz && std::fabs (bp.q - b.q) < 0.001f &&
+            (int) bp.shape == b.shape)
             continue;
         b.freq = bp.freqHz;
         b.q = bp.q;
@@ -152,9 +167,12 @@ void SpectralDynamics::setParams (const EqParams& p)
         {
             const double oct = std::log2 (std::max (binHz, (double) k * binHz) / (double) bp.freqHz);
             double w = 1.0;
-            if (bp.shape == BandShape::Bell)           w = std::exp (-0.5 * (oct / sigma) * (oct / sigma));
-            else if (bp.shape == BandShape::LowShelf)  w = std::clamp (0.5 - 0.75 * oct, 0.0, 1.0);
-            else if (bp.shape == BandShape::HighShelf) w = std::clamp (0.5 + 0.75 * oct, 0.0, 1.0);
+            if (bp.shape == BandShape::Bell)
+                w = std::exp (-0.5 * (oct / sigma) * (oct / sigma));
+            else if (bp.shape == BandShape::LowShelf)
+                w = std::clamp (0.5 - 0.75 * oct, 0.0, 1.0);
+            else if (bp.shape == BandShape::HighShelf)
+                w = std::clamp (0.5 + 0.75 * oct, 0.0, 1.0);
             b.weight[(std::size_t) k] = (float) w;
         }
     }
@@ -215,7 +233,7 @@ void SpectralDynamics::processFrame() noexcept
     const auto B = (std::size_t) bins;
 
     // Two real channels in one complex FFT: z = l + i r, frame placed in the middle of the zero padding
-    std::fill (specL.begin(), specL.end(), std::complex<double> {});
+    std::fill (specL.begin(), specL.end(), std::complex<double>{});
     for (int i = 0; i < frame; ++i)
     {
         const auto src = (std::size_t) ((start + i) & ringMask);
@@ -223,19 +241,19 @@ void SpectralDynamics::processFrame() noexcept
     }
     fft.forward (specL.data());
     auto chanL = [&] (std::size_t k) { return 0.5 * (specL[k] + std::conj (specL[(N - k) % N])); };
-    auto chanR = [&] (std::size_t k) { return std::complex<double> (0.0, -0.5) * (specL[k] - std::conj (specL[(N - k) % N])); };
+    auto chanR = [&] (std::size_t k)
+    { return std::complex<double> (0.0, -0.5) * (specL[k] - std::conj (specL[(N - k) % N])); };
 
     // Detect on per-bin power smoothed over ~15 ms (a resonance persists from frame to frame, a random noise
     // peak does not), in each lane a band listens to: L/R linked, L, R, Mid or Side.
     for (std::size_t k = 0; k < B; ++k)
     {
         const auto xl = chanL (k), xr = chanR (k);
-        const double lane[kDetLanes] {
-            std::max (std::norm (xl), std::norm (xr)), std::norm (xl), std::norm (xr),
-            std::norm (0.5 * (xl + xr)), std::norm (0.5 * (xl - xr)) };
+        const double lane[kDetLanes]{ std::max (std::norm (xl), std::norm (xr)), std::norm (xl), std::norm (xr),
+                                      std::norm (0.5 * (xl + xr)), std::norm (0.5 * (xl - xr)) };
         for (int d = 0; d < kDetLanes; ++d)
         {
-            if (! detUsed[(std::size_t) d]) continue;
+            if (!detUsed[(std::size_t) d]) continue;
             auto& p = power[(std::size_t) d * B + k];
             p = powerSmooth * p + (1.0 - powerSmooth) * lane[d] * magNorm * magNorm;
             magDb[(std::size_t) d * B + k] = 10.0 * std::log10 (p + 1.0e-18);
@@ -244,7 +262,7 @@ void SpectralDynamics::processFrame() noexcept
     // Robust baseline per lane: average, clip everything more than 3 dB above it, average again
     for (int d = 0; d < kDetLanes; ++d)
     {
-        if (! detUsed[(std::size_t) d]) continue;
+        if (!detUsed[(std::size_t) d]) continue;
         const double* m = magDb.data() + (std::size_t) d * B;
         double* e = env.data() + (std::size_t) d * B;
         envelopeDb (m, e);
@@ -255,11 +273,12 @@ void SpectralDynamics::processFrame() noexcept
 
     if (anyExtSc)
     {
-        std::fill (specSc.begin(), specSc.end(), std::complex<double> {});
+        std::fill (specSc.begin(), specSc.end(), std::complex<double>{});
         for (int i = 0; i < frame; ++i)
         {
             const auto src = (std::size_t) ((start + i) & ringMask);
-            specSc[(std::size_t) (half + i)] = { inScL[src] * window[(std::size_t) i], inScR[src] * window[(std::size_t) i] };
+            specSc[(std::size_t) (half + i)] = { inScL[src] * window[(std::size_t) i],
+                                                 inScR[src] * window[(std::size_t) i] };
         }
         fft.forward (specSc.data());
         for (std::size_t k = 0; k < B; ++k)
@@ -274,7 +293,7 @@ void SpectralDynamics::processFrame() noexcept
     std::fill (targetDb.begin(), targetDb.end(), 0.0);
     for (const auto& b : bands)
     {
-        if (! b.on) continue;
+        if (!b.on) continue;
         const double* m = magDb.data() + (std::size_t) b.detLane * B;
         const double* e = env.data() + (std::size_t) b.detLane * B;
         for (std::size_t k = 1; k < B; ++k)
@@ -284,15 +303,20 @@ void SpectralDynamics::processFrame() noexcept
             double excess;
             if (b.extSc) // spectral unmasking: duck the bins where the sidechain is strong against this track
                 excess = b.autoThresh ? scMagDb[k] - m[k] + 6.0 : scMagDb[k] - b.threshDb;
-            else         // resonance suppression: peaks standing out of the local envelope
+            else // resonance suppression: peaks standing out of the local envelope
             {
                 const double prominence = m[k] - e[k];
                 excess = b.autoThresh ? prominence - 4.0 : std::min (prominence - 3.0, m[k] - b.threshDb);
             }
             if (excess <= 0.0) continue;
             const double red = b.depthDb * wgt * std::min (1.0, excess / 9.0);
-            if (b.gainLane < 0) { targetDb[k] += red; targetDb[B + k] += red; }
-            else                  targetDb[(std::size_t) b.gainLane * B + k] += red;
+            if (b.gainLane < 0)
+            {
+                targetDb[k] += red;
+                targetDb[B + k] += red;
+            }
+            else
+                targetDb[(std::size_t) b.gainLane * B + k] += red;
         }
     }
 
@@ -308,11 +332,12 @@ void SpectralDynamics::processFrame() noexcept
 
     // Two masks packed per complex buffer (L + i R, Mid + i Side), smoothed across bins, and per rule 4 their
     // impulse responses bounded to +/- half a frame so they fit the zero padding.
-    auto buildMask = [&] (std::vector<std::complex<double>>& dst, std::size_t laneA) {
+    auto buildMask = [&] (std::vector<std::complex<double>>& dst, std::size_t laneA)
+    {
         for (std::size_t k = 0; k < B; ++k)
         {
             double ga = 0.0, gb = 0.0;
-            static constexpr double tap[5] { 1.0 / 9.0, 2.0 / 9.0, 3.0 / 9.0, 2.0 / 9.0, 1.0 / 9.0 };
+            static constexpr double tap[5]{ 1.0 / 9.0, 2.0 / 9.0, 3.0 / 9.0, 2.0 / 9.0, 1.0 / 9.0 };
             for (int t = -2; t <= 2; ++t)
             {
                 const auto kk = (std::size_t) std::clamp ((int) k + t, 0, bins - 1);
@@ -321,8 +346,7 @@ void SpectralDynamics::processFrame() noexcept
             }
             const std::complex<double> g (std::pow (10.0, 0.05 * ga), std::pow (10.0, 0.05 * gb));
             dst[k] = g;
-            if (k > 0 && k < B - 1)
-                dst[N - k] = g;
+            if (k > 0 && k < B - 1) dst[N - k] = g;
         }
         fft.inverse (dst.data());
         for (std::size_t j = 0; j < N; ++j)
@@ -341,7 +365,11 @@ void SpectralDynamics::processFrame() noexcept
         for (std::size_t k = 0; k < N; ++k)
         {
             auto xl = chanL (k), xr = chanR (k);
-            if (lr) { xl *= mask[k].real(); xr *= mask[k].imag(); }
+            if (lr)
+            {
+                xl *= mask[k].real();
+                xr *= mask[k].imag();
+            }
             if (ms)
             {
                 const auto mid = 0.5 * (xl + xr) * specSc[k].real(), side = 0.5 * (xl - xr) * specSc[k].imag();
@@ -355,11 +383,12 @@ void SpectralDynamics::processFrame() noexcept
     else
     {
         // Transparent: skip the mask, the spectrum would come straight back
-        std::fill (specR.begin(), specR.end(), std::complex<double> {});
+        std::fill (specR.begin(), specR.end(), std::complex<double>{});
         for (int i = 0; i < frame; ++i)
         {
             const auto src = (std::size_t) ((start + i) & ringMask);
-            specR[(std::size_t) (half + i)] = { inL[src] * window[(std::size_t) i], inR[src] * window[(std::size_t) i] };
+            specR[(std::size_t) (half + i)] = { inL[src] * window[(std::size_t) i],
+                                                inR[src] * window[(std::size_t) i] };
         }
     }
 
@@ -382,7 +411,7 @@ void SpectralDynamics::processFrame() noexcept
 
     for (auto& b : bands)
     {
-        if (! b.on) continue;
+        if (!b.on) continue;
         double peak = 0.0;
         for (std::size_t k = 1; k < B; ++k)
             if (b.weight[k] > 0.5f)

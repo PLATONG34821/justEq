@@ -29,15 +29,24 @@ inline const char* shapeName (BandShape s)
 {
     switch (s)
     {
-        case BandShape::Bell:      return "Bell";
-        case BandShape::LowShelf:  return "Low Shelf";
-        case BandShape::HighShelf: return "High Shelf";
-        case BandShape::LowCut:    return "Low Cut";
-        case BandShape::HighCut:   return "High Cut";
-        case BandShape::Notch:     return "Notch";
-        case BandShape::BandPass:  return "Band Pass";
-        case BandShape::TiltShelf: return "Tilt Shelf";
-        case BandShape::AllPass:   return "All Pass";
+    case BandShape::Bell:
+        return "Bell";
+    case BandShape::LowShelf:
+        return "Low Shelf";
+    case BandShape::HighShelf:
+        return "High Shelf";
+    case BandShape::LowCut:
+        return "Low Cut";
+    case BandShape::HighCut:
+        return "High Cut";
+    case BandShape::Notch:
+        return "Notch";
+    case BandShape::BandPass:
+        return "Band Pass";
+    case BandShape::TiltShelf:
+        return "Tilt Shelf";
+    case BandShape::AllPass:
+        return "All Pass";
     }
     return "Bell";
 }
@@ -47,10 +56,7 @@ inline bool shapeUsesGain (BandShape s)
     return s == BandShape::Bell || s == BandShape::LowShelf || s == BandShape::HighShelf || s == BandShape::TiltShelf;
 }
 
-inline bool shapeUsesSlope (BandShape s)
-{
-    return s == BandShape::LowCut || s == BandShape::HighCut;
-}
+inline bool shapeUsesSlope (BandShape s) { return s == BandShape::LowCut || s == BandShape::HighCut; }
 
 enum class BandStereo : int
 {
@@ -65,11 +71,16 @@ inline const char* stereoName (BandStereo s)
 {
     switch (s)
     {
-        case BandStereo::Stereo: return "Stereo";
-        case BandStereo::Left:   return "Left";
-        case BandStereo::Right:  return "Right";
-        case BandStereo::Mid:    return "Mid";
-        case BandStereo::Side:   return "Side";
+    case BandStereo::Stereo:
+        return "Stereo";
+    case BandStereo::Left:
+        return "Left";
+    case BandStereo::Right:
+        return "Right";
+    case BandStereo::Mid:
+        return "Mid";
+    case BandStereo::Side:
+        return "Side";
     }
     return "Stereo";
 }
@@ -78,11 +89,16 @@ inline const char* stereoShort (BandStereo s)
 {
     switch (s)
     {
-        case BandStereo::Stereo: return "ST";
-        case BandStereo::Left:   return "L";
-        case BandStereo::Right:  return "R";
-        case BandStereo::Mid:    return "M";
-        case BandStereo::Side:   return "S";
+    case BandStereo::Stereo:
+        return "ST";
+    case BandStereo::Left:
+        return "L";
+    case BandStereo::Right:
+        return "R";
+    case BandStereo::Mid:
+        return "M";
+    case BandStereo::Side:
+        return "S";
     }
     return "ST";
 }
@@ -96,7 +112,8 @@ enum class PhaseMode : int
 
 inline const char* phaseModeName (PhaseMode m)
 {
-    return m == PhaseMode::LinearPhase ? "Linear Phase" : (m == PhaseMode::NaturalPhase ? "Natural Phase" : "Zero Latency");
+    return m == PhaseMode::LinearPhase ? "Linear Phase"
+                                       : (m == PhaseMode::NaturalPhase ? "Natural Phase" : "Zero Latency");
 }
 
 /** Analog Character: gentle saturation of each gain band's own boost/cut signal (0 dB bands stay clean). */
@@ -124,39 +141,39 @@ struct BandParams
     bool active = false;
     bool bypass = false;
     BandShape shape = BandShape::Bell;
-    float freqHz = 1000.0f;      // [20, 20000] Hz
-    float gainDb = 0.0f;         // [-24, 24] dB
-    float q = 1.0f;              // [0.1, 18.0]
-    int slopeIdx = 1;            // 0 = 6, 1 = 12, 2 = 18, 3 = 24, 4 = 36, 5 = 48 dB/oct
+    float freqHz = 1000.0f; // [20, 20000] Hz
+    float gainDb = 0.0f;    // [-24, 24] dB
+    float q = 1.0f;         // [0.1, 18.0]
+    int slopeIdx = 1;       // 0 = 6, 1 = 12, 2 = 18, 3 = 24, 4 = 36, 5 = 48 dB/oct
     BandStereo stereo = BandStereo::Stereo;
-    float dynRangeDb = 0.0f;     // [-24, 24] dB (negative = dynamic cut, positive = dynamic boost)
-    float dynThreshDb = -20.0f;  // [-60, 0] dBFS
-    bool dynAuto = true;         // auto threshold tracks slow band RMS
-    bool dynExtSc = false;       // drive dynamic detector from external sidechain bus
-    bool dynSpectral = false;    // Spectral mode: suppress only the peaks inside the band (STFT), not the whole band
+    float dynRangeDb = 0.0f;    // [-24, 24] dB (negative = dynamic cut, positive = dynamic boost)
+    float dynThreshDb = -20.0f; // [-60, 0] dBFS
+    bool dynAuto = true;        // auto threshold tracks slow band RMS
+    bool dynExtSc = false;      // drive dynamic detector from external sidechain bus
+    bool dynSpectral = false;   // Spectral mode: suppress only the peaks inside the band (STFT), not the whole band
 };
 
 inline int slopeDbPerOct (int slopeIdx)
 {
-    static constexpr int table[6] { 6, 12, 18, 24, 36, 48 };
+    static constexpr int table[6]{ 6, 12, 18, 24, 36, 48 };
     return table[slopeIdx < 0 ? 0 : (slopeIdx > 5 ? 5 : slopeIdx)];
 }
 
 struct EqParams
 {
-    std::array<BandParams, kMaxBands> bands {};
-    float inputGainDb = 0.0f;    // [-24, 24] dB
-    float outputGainDb = 0.0f;   // [-24, 24] dB
-    float gainScale = 1.0f;      // [0, 2] scales all static + dynamic band gains
+    std::array<BandParams, kMaxBands> bands{};
+    float inputGainDb = 0.0f;  // [-24, 24] dB
+    float outputGainDb = 0.0f; // [-24, 24] dB
+    float gainScale = 1.0f;    // [0, 2] scales all static + dynamic band gains
     PhaseMode phaseMode = PhaseMode::ZeroLatency;
     Character character = Character::Clean;
-    bool autoGain = false;       // closed-loop BS.1770-4 LUFS loudness compensation
+    bool autoGain = false; // closed-loop BS.1770-4 LUFS loudness compensation
     ListenMode listen = ListenMode::Output;
     bool bypass = false;
-    bool invert = false;         // invert all gain-bearing bands
-    float tameDb = 0.0f;         // [0, 12] dB whole-track Spectral resonance suppression (0 = off)
-    int linearRes = 1;           // Linear Phase resolution: 0 = Low, 1 = Medium, 2 = High
-    int soloBand = -1;           // -1 = off, 0..kMaxBands-1 = audition band via bandpass
+    bool invert = false; // invert all gain-bearing bands
+    float tameDb = 0.0f; // [0, 12] dB whole-track Spectral resonance suppression (0 = off)
+    int linearRes = 1;   // Linear Phase resolution: 0 = Low, 1 = Medium, 2 = High
+    int soloBand = -1;   // -1 = off, 0..kMaxBands-1 = audition band via bandpass
 };
 
 struct BlockMeters
@@ -164,9 +181,9 @@ struct BlockMeters
     float inputPeakDb = -100.0f;
     float outputPeakDb = -100.0f;
     float autoGainDb = 0.0f;
-    std::array<float, kMaxBands> bandDynDb {}; // live signed dynamic gain offset per band (dB)
-    float tameDb = 0.0f;                       // deepest whole-track Tame reduction this block (dB, <= 0)
-    std::array<float, SpectralDynamics::kDisplayPoints> spectralDb {}; // live Spectral / Tame reduction curve (dB)
+    std::array<float, kMaxBands> bandDynDb{}; // live signed dynamic gain offset per band (dB)
+    float tameDb = 0.0f;                      // deepest whole-track Tame reduction this block (dB, <= 0)
+    std::array<float, SpectralDynamics::kDisplayPoints> spectralDb{}; // live Spectral / Tame reduction curve (dB)
 };
 
 /** Double-precision 12-band Dynamic EQ built on Cytomic TPT/ZDF State Variable Filters:
@@ -197,16 +214,16 @@ public:
     void finishLinearPhaseDesign();
 
     /** Process stereo (or mono when right == nullptr) audio in-place, with optional external sidechain. */
-    BlockMeters process (float* left, float* right, std::size_t numSamples,
-                         const float* extScLeft = nullptr, const float* extScRight = nullptr);
+    BlockMeters process (float* left, float* right, std::size_t numSamples, const float* extScLeft = nullptr,
+                         const float* extScRight = nullptr);
 
     /** Exact digital magnitude response (dB) of one band at `freqHz`, including dynamic offset and scale/invert. */
-    static float bandResponseDb (const BandParams& b, float dynOffsetDb, float gainScale, bool invert,
-                                 double freqHz, double sampleRate, PhaseMode phaseMode);
+    static float bandResponseDb (const BandParams& b, float dynOffsetDb, float gainScale, bool invert, double freqHz,
+                                 double sampleRate, PhaseMode phaseMode);
 
     /** Combined magnitude response (dB) of all active non-bypassed bands at `freqHz`. */
-    static float totalResponseDb (const EqParams& p, const std::array<float, kMaxBands>& dynOffsets,
-                                  double freqHz, double sampleRate);
+    static float totalResponseDb (const EqParams& p, const std::array<float, kMaxBands>& dynOffsets, double freqHz,
+                                  double sampleRate);
 
 private:
     struct SvfD
@@ -223,7 +240,9 @@ private:
             a1 = 1.0 / (1.0 + g * (g + k));
             a2 = g * a1;
             a3 = g * a2;
-            m0 = c0; m1 = c1; m2 = c2;
+            m0 = c0;
+            m1 = c1;
+            m2 = c2;
         }
 
         double process (double v0) noexcept
@@ -296,7 +315,7 @@ private:
         double quadScale = 1.0;
         bool quadFromV2 = true;
 
-        double satX1[2] {}; // Analog Character ADAA history (previous band difference sample per channel)
+        double satX1[2]{}; // Analog Character ADAA history (previous band difference sample per channel)
 
         // Cached design params to avoid redundant trig when static
         double cachedFreq = -1.0;
@@ -312,8 +331,8 @@ private:
     };
 
     void updateBandFilter (BandState& bs, const BandParams& bp, double effectiveGainDb, double rate);
-    void processBandsAtRate (double& l, double& r, double scL, double scR, double rate,
-                             bool hasExtSc, double dynSmooth, double autoBaseAlpha, bool dynamicOnly = false);
+    void processBandsAtRate (double& l, double& r, double scL, double scR, double rate, bool hasExtSc, double dynSmooth,
+                             double autoBaseAlpha, bool dynamicOnly = false);
     static bool firChanged (const EqParams& a, const EqParams& b);
     void setupLufsFilters (double baseSr);
     void setupCharacter (Character c);
@@ -322,7 +341,7 @@ private:
     double sr = 48000.0;
     double paramSmoothCoeff = 0.99;
 
-    EqParams target {};
+    EqParams target{};
     double sInputGainDb = 0.0;
     double sOutputGainDb = 0.0;
     double sGainScale = 1.0;
@@ -332,7 +351,7 @@ private:
     Character lastCharacter = Character::Clean;
     double satA = 1.0, satB = 0.0, satT0 = 0.0, satNorm = 1.0;
 
-    std::array<BandState, kMaxBands> bands {};
+    std::array<BandState, kMaxBands> bands{};
 
     // Band Solo audition filter
     SvfD soloL, soloR;
@@ -348,10 +367,10 @@ private:
     // Analog Character reference up with the FIR output
     LinearPhaseFir fir;
     bool firAvailable = false, firDirty = true;
-    EqParams firRequested {};
+    EqParams firRequested{};
     std::vector<double> firDelay; // interleaved inL, inR, scL, scR
     int firDelayMask = 0, firDelayWrite = 0;
-    double firSatX1[2] {};
+    double firSatX1[2]{};
 
     // Per-band Spectral dynamics stage (after the EQ, only in the path while a band uses it)
     SpectralDynamics spectral;

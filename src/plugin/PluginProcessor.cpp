@@ -17,140 +17,133 @@ juce::AudioProcessorValueTreeState::ParameterLayout justEqProcessor::createParam
     std::vector<std::unique_ptr<juce::RangedAudioParameter>> params;
     params.reserve (justeq::kMaxBands * 13 + 15);
 
-    const juce::StringArray shapes {
-        "Bell", "Low Shelf", "High Shelf", "Low Cut", "High Cut", "Notch", "Band Pass", "Tilt Shelf", "All Pass"
-    };
-    const juce::StringArray slopes { "6 dB/oct", "12 dB/oct", "18 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct" };
-    const juce::StringArray stereos { "Stereo", "Left", "Right", "Mid", "Side" };
+    const juce::StringArray shapes{ "Bell",  "Low Shelf", "High Shelf", "Low Cut", "High Cut",
+                                    "Notch", "Band Pass", "Tilt Shelf", "All Pass" };
+    const juce::StringArray slopes{ "6 dB/oct", "12 dB/oct", "18 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct" };
+    const juce::StringArray stereos{ "Stereo", "Left", "Right", "Mid", "Side" };
 
     // Default staggered center frequencies so newly activated bands land sensibly if toggled via DAW host
-    static constexpr float defaultHz[justeq::kMaxBands] {
-        80.0f, 160.0f, 300.0f, 500.0f, 800.0f, 1200.0f,
-        2000.0f, 3200.0f, 5000.0f, 8000.0f, 12000.0f, 16000.0f
-    };
+    static constexpr float defaultHz[justeq::kMaxBands]{ 80.0f,   160.0f,  300.0f,  500.0f,  800.0f,   1200.0f,
+                                                         2000.0f, 3200.0f, 5000.0f, 8000.0f, 12000.0f, 16000.0f };
 
     for (int i = 0; i < justeq::kMaxBands; ++i)
     {
         const juce::String prefix = "Band " + juce::String (i + 1) + " ";
-        params.push_back (std::make_unique<juce::AudioParameterBool> (
-            juce::ParameterID { bandParamId (i, "active"), 1 }, prefix + "Active", false));
-        params.push_back (std::make_unique<juce::AudioParameterBool> (
-            juce::ParameterID { bandParamId (i, "bypass"), 1 }, prefix + "Bypass", false));
+        params.push_back (std::make_unique<juce::AudioParameterBool> (juce::ParameterID{ bandParamId (i, "active"), 1 },
+                                                                      prefix + "Active", false));
+        params.push_back (std::make_unique<juce::AudioParameterBool> (juce::ParameterID{ bandParamId (i, "bypass"), 1 },
+                                                                      prefix + "Bypass", false));
         params.push_back (std::make_unique<juce::AudioParameterChoice> (
-            juce::ParameterID { bandParamId (i, "shape"), 1 }, prefix + "Shape", shapes, 0));
+            juce::ParameterID{ bandParamId (i, "shape"), 1 }, prefix + "Shape", shapes, 0));
 
         {
             juce::NormalisableRange<float> r (20.0f, 20000.0f, 0.1f);
             r.setSkewForCentre (1000.0f);
             params.push_back (std::make_unique<juce::AudioParameterFloat> (
-                juce::ParameterID { bandParamId (i, "freq"), 1 }, prefix + "Frequency", r, defaultHz[i],
+                juce::ParameterID{ bandParamId (i, "freq"), 1 }, prefix + "Frequency", r, defaultHz[i],
                 juce::AudioParameterFloatAttributes().withLabel ("Hz")));
         }
 
         params.push_back (std::make_unique<juce::AudioParameterFloat> (
-            juce::ParameterID { bandParamId (i, "gain"), 1 }, prefix + "Gain",
+            juce::ParameterID{ bandParamId (i, "gain"), 1 }, prefix + "Gain",
             juce::NormalisableRange<float> (-24.0f, 24.0f, 0.1f), 0.0f,
             juce::AudioParameterFloatAttributes().withLabel ("dB")));
 
         {
             juce::NormalisableRange<float> r (0.1f, 18.0f, 0.01f);
             r.setSkewForCentre (1.0f);
-            params.push_back (std::make_unique<juce::AudioParameterFloat> (
-                juce::ParameterID { bandParamId (i, "q"), 1 }, prefix + "Q", r, 1.0f));
+            params.push_back (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID{ bandParamId (i, "q"), 1 },
+                                                                           prefix + "Q", r, 1.0f));
         }
 
         params.push_back (std::make_unique<juce::AudioParameterChoice> (
-            juce::ParameterID { bandParamId (i, "slope"), 1 }, prefix + "Slope", slopes, 1));
+            juce::ParameterID{ bandParamId (i, "slope"), 1 }, prefix + "Slope", slopes, 1));
         params.push_back (std::make_unique<juce::AudioParameterChoice> (
-            juce::ParameterID { bandParamId (i, "stereo"), 1 }, prefix + "Stereo", stereos, 0));
+            juce::ParameterID{ bandParamId (i, "stereo"), 1 }, prefix + "Stereo", stereos, 0));
 
         params.push_back (std::make_unique<juce::AudioParameterFloat> (
-            juce::ParameterID { bandParamId (i, "dyn_range"), 1 }, prefix + "Dynamic Range",
+            juce::ParameterID{ bandParamId (i, "dyn_range"), 1 }, prefix + "Dynamic Range",
             juce::NormalisableRange<float> (-24.0f, 24.0f, 0.1f), 0.0f,
             juce::AudioParameterFloatAttributes().withLabel ("dB")));
 
         params.push_back (std::make_unique<juce::AudioParameterFloat> (
-            juce::ParameterID { bandParamId (i, "dyn_thresh"), 1 }, prefix + "Dynamic Threshold",
+            juce::ParameterID{ bandParamId (i, "dyn_thresh"), 1 }, prefix + "Dynamic Threshold",
             juce::NormalisableRange<float> (-60.0f, 0.0f, 0.1f), -20.0f,
             juce::AudioParameterFloatAttributes().withLabel ("dB")));
 
         params.push_back (std::make_unique<juce::AudioParameterBool> (
-            juce::ParameterID { bandParamId (i, "dyn_auto"), 1 }, prefix + "Dynamic Auto Thresh", true));
+            juce::ParameterID{ bandParamId (i, "dyn_auto"), 1 }, prefix + "Dynamic Auto Thresh", true));
 
         params.push_back (std::make_unique<juce::AudioParameterBool> (
-            juce::ParameterID { bandParamId (i, "dyn_ext_sc"), 1 }, prefix + "Dynamic Ext SC", false));
+            juce::ParameterID{ bandParamId (i, "dyn_ext_sc"), 1 }, prefix + "Dynamic Ext SC", false));
 
         params.push_back (std::make_unique<juce::AudioParameterBool> (
-            juce::ParameterID { bandParamId (i, "dyn_spectral"), 1 }, prefix + "Dynamic Spectral", false));
+            juce::ParameterID{ bandParamId (i, "dyn_spectral"), 1 }, prefix + "Dynamic Spectral", false));
     }
 
     // ---- Global controls
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
-        juce::ParameterID { "input_gain", 1 }, "Input Gain",
-        juce::NormalisableRange<float> (-24.0f, 24.0f, 0.1f), 0.0f,
+        juce::ParameterID{ "input_gain", 1 }, "Input Gain", juce::NormalisableRange<float> (-24.0f, 24.0f, 0.1f), 0.0f,
         juce::AudioParameterFloatAttributes().withLabel ("dB")));
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
-        juce::ParameterID { "output_gain", 1 }, "Output Gain",
-        juce::NormalisableRange<float> (-24.0f, 24.0f, 0.1f), 0.0f,
-        juce::AudioParameterFloatAttributes().withLabel ("dB")));
+        juce::ParameterID{ "output_gain", 1 }, "Output Gain", juce::NormalisableRange<float> (-24.0f, 24.0f, 0.1f),
+        0.0f, juce::AudioParameterFloatAttributes().withLabel ("dB")));
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
-        juce::ParameterID { "gain_scale", 1 }, "Gain Scale",
-        juce::NormalisableRange<float> (0.0f, 200.0f, 1.0f), 100.0f,
+        juce::ParameterID{ "gain_scale", 1 }, "Gain Scale", juce::NormalisableRange<float> (0.0f, 200.0f, 1.0f), 100.0f,
         juce::AudioParameterFloatAttributes().withLabel ("%")));
 
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
-        juce::ParameterID { "phase_mode", 1 }, "Phase Mode",
-        juce::StringArray { "Zero Latency", "Natural Phase", "Linear Phase" }, 0));
+        juce::ParameterID{ "phase_mode", 1 }, "Phase Mode",
+        juce::StringArray{ "Zero Latency", "Natural Phase", "Linear Phase" }, 0));
 
-    params.push_back (std::make_unique<juce::AudioParameterChoice> (
-        juce::ParameterID { "linear_res", 1 }, "Linear Phase Resolution",
-        juce::StringArray { "Low", "Medium", "High" }, 1));
+    params.push_back (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID{ "linear_res", 1 },
+                                                                    "Linear Phase Resolution",
+                                                                    juce::StringArray{ "Low", "Medium", "High" }, 1));
 
-    params.push_back (std::make_unique<juce::AudioParameterBool> (
-        juce::ParameterID { "auto_gain", 1 }, "Auto Gain", false));
+    params.push_back (
+        std::make_unique<juce::AudioParameterBool> (juce::ParameterID{ "auto_gain", 1 }, "Auto Gain", false));
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
-        juce::ParameterID { "tame", 1 }, "Tame",
-        juce::NormalisableRange<float> (0.0f, 12.0f, 0.1f), 0.0f,
+        juce::ParameterID{ "tame", 1 }, "Tame", juce::NormalisableRange<float> (0.0f, 12.0f, 0.1f), 0.0f,
         juce::AudioParameterFloatAttributes().withLabel ("dB")));
 
-    params.push_back (std::make_unique<juce::AudioParameterChoice> (
-        juce::ParameterID { "character", 1 }, "Character",
-        juce::StringArray { "Clean", "Subtle", "Warm" }, 0));
+    params.push_back (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID{ "character", 1 }, "Character",
+                                                                    juce::StringArray{ "Clean", "Subtle", "Warm" }, 0));
 
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
-        juce::ParameterID { "listen", 1 }, "Listen",
-        juce::StringArray { "Output", "Delta", "Sidechain" }, 0));
+        juce::ParameterID{ "listen", 1 }, "Listen", juce::StringArray{ "Output", "Delta", "Sidechain" }, 0));
 
-    params.push_back (std::make_unique<juce::AudioParameterBool> (
-        juce::ParameterID { "bypass", 1 }, "Bypass", false));
+    params.push_back (std::make_unique<juce::AudioParameterBool> (juce::ParameterID{ "bypass", 1 }, "Bypass", false));
 
-    params.push_back (std::make_unique<juce::AudioParameterBool> (
-        juce::ParameterID { "invert", 1 }, "Invert EQ", false));
+    params.push_back (
+        std::make_unique<juce::AudioParameterBool> (juce::ParameterID{ "invert", 1 }, "Invert EQ", false));
 
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
-        juce::ParameterID { "profile", 1 }, "AI Source",
-        juce::StringArray { "Auto", "Vocal", "Drums", "Bass", "Bus", "Guitar", "Keys", "Synth", "Strings", "Horns" }, 0));
+        juce::ParameterID{ "profile", 1 }, "AI Source",
+        juce::StringArray{ "Auto", "Vocal", "Drums", "Bass", "Bus", "Guitar", "Keys", "Synth", "Strings", "Horns" },
+        0));
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
-        juce::ParameterID { "intensity", 1 }, "AI Intensity",
-        juce::NormalisableRange<float> (50.0f, 150.0f, 1.0f), 100.0f,
-        juce::AudioParameterFloatAttributes().withLabel ("%")));
+        juce::ParameterID{ "intensity", 1 }, "AI Intensity", juce::NormalisableRange<float> (50.0f, 150.0f, 1.0f),
+        100.0f, juce::AudioParameterFloatAttributes().withLabel ("%")));
 
-    params.push_back (std::make_unique<juce::AudioParameterChoice> (
-        juce::ParameterID { "analyzer_tilt", 1 }, "Analyzer Tilt",
-        juce::StringArray { "0 dB/oct", "3 dB/oct", "4.5 dB/oct" }, 2));
+    params.push_back (
+        std::make_unique<juce::AudioParameterChoice> (juce::ParameterID{ "analyzer_tilt", 1 }, "Analyzer Tilt",
+                                                      juce::StringArray{ "0 dB/oct", "3 dB/oct", "4.5 dB/oct" }, 2));
 
-    params.push_back (std::make_unique<juce::AudioParameterChoice> (
-        juce::ParameterID { "display_range", 1 }, "Display Range",
-        juce::StringArray {
-            juce::String::fromUTF8 ("\xc2\xb1" "6 dB"),
-            juce::String::fromUTF8 ("\xc2\xb1" "12 dB"),
-            juce::String::fromUTF8 ("\xc2\xb1" "18 dB"),
-            juce::String::fromUTF8 ("\xc2\xb1" "30 dB")
-        }, 1));
+    params.push_back (
+        std::make_unique<juce::AudioParameterChoice> (juce::ParameterID{ "display_range", 1 }, "Display Range",
+                                                      juce::StringArray{ juce::String::fromUTF8 ("\xc2\xb1"
+                                                                                                 "6 dB"),
+                                                                         juce::String::fromUTF8 ("\xc2\xb1"
+                                                                                                 "12 dB"),
+                                                                         juce::String::fromUTF8 ("\xc2\xb1"
+                                                                                                 "18 dB"),
+                                                                         juce::String::fromUTF8 ("\xc2\xb1"
+                                                                                                 "30 dB") },
+                                                      1));
 
     return { params.begin(), params.end() };
 }
@@ -160,45 +153,42 @@ justEqProcessor::justEqProcessor()
                           .withInput ("Input", juce::AudioChannelSet::stereo(), true)
                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true)
                           .withInput ("Sidechain", juce::AudioChannelSet::stereo(), false)),
-      juce::Thread ("justEq-AI"),
-      apvts (*this, &undoManager, "justEqState", createParameterLayout()),
-      fifoMainL ((std::size_t) kFifoCapacity, 0.0f),
-      fifoMainR ((std::size_t) kFifoCapacity, 0.0f),
-      fifoScL ((std::size_t) kFifoCapacity, 0.0f),
-      fifoScR ((std::size_t) kFifoCapacity, 0.0f)
+      juce::Thread ("justEq-AI"), apvts (*this, &undoManager, "justEqState", createParameterLayout()),
+      fifoMainL ((std::size_t) kFifoCapacity, 0.0f), fifoMainR ((std::size_t) kFifoCapacity, 0.0f),
+      fifoScL ((std::size_t) kFifoCapacity, 0.0f), fifoScR ((std::size_t) kFifoCapacity, 0.0f)
 {
     for (int i = 0; i < justeq::kMaxBands; ++i)
     {
         auto& b = bp[(std::size_t) i];
-        b.active    = apvts.getRawParameterValue (bandParamId (i, "active"));
-        b.bypass    = apvts.getRawParameterValue (bandParamId (i, "bypass"));
-        b.shape     = apvts.getRawParameterValue (bandParamId (i, "shape"));
-        b.freq      = apvts.getRawParameterValue (bandParamId (i, "freq"));
-        b.gain      = apvts.getRawParameterValue (bandParamId (i, "gain"));
-        b.q         = apvts.getRawParameterValue (bandParamId (i, "q"));
-        b.slope     = apvts.getRawParameterValue (bandParamId (i, "slope"));
-        b.stereo    = apvts.getRawParameterValue (bandParamId (i, "stereo"));
-        b.dynRange  = apvts.getRawParameterValue (bandParamId (i, "dyn_range"));
+        b.active = apvts.getRawParameterValue (bandParamId (i, "active"));
+        b.bypass = apvts.getRawParameterValue (bandParamId (i, "bypass"));
+        b.shape = apvts.getRawParameterValue (bandParamId (i, "shape"));
+        b.freq = apvts.getRawParameterValue (bandParamId (i, "freq"));
+        b.gain = apvts.getRawParameterValue (bandParamId (i, "gain"));
+        b.q = apvts.getRawParameterValue (bandParamId (i, "q"));
+        b.slope = apvts.getRawParameterValue (bandParamId (i, "slope"));
+        b.stereo = apvts.getRawParameterValue (bandParamId (i, "stereo"));
+        b.dynRange = apvts.getRawParameterValue (bandParamId (i, "dyn_range"));
         b.dynThresh = apvts.getRawParameterValue (bandParamId (i, "dyn_thresh"));
-        b.dynAuto   = apvts.getRawParameterValue (bandParamId (i, "dyn_auto"));
-        b.dynExtSc  = apvts.getRawParameterValue (bandParamId (i, "dyn_ext_sc"));
+        b.dynAuto = apvts.getRawParameterValue (bandParamId (i, "dyn_auto"));
+        b.dynExtSc = apvts.getRawParameterValue (bandParamId (i, "dyn_ext_sc"));
         b.dynSpectral = apvts.getRawParameterValue (bandParamId (i, "dyn_spectral"));
         meterBandDynDb[(std::size_t) i].store (0.0f, std::memory_order_relaxed);
     }
 
-    pInputGain    = apvts.getRawParameterValue ("input_gain");
-    pOutputGain   = apvts.getRawParameterValue ("output_gain");
-    pGainScale    = apvts.getRawParameterValue ("gain_scale");
-    pPhaseMode    = apvts.getRawParameterValue ("phase_mode");
-    pAutoGain     = apvts.getRawParameterValue ("auto_gain");
-    pListen       = apvts.getRawParameterValue ("listen");
-    pBypass       = apvts.getRawParameterValue ("bypass");
-    pInvert       = apvts.getRawParameterValue ("invert");
-    pCharacter    = apvts.getRawParameterValue ("character");
-    pTame         = apvts.getRawParameterValue ("tame");
-    pLinearRes    = apvts.getRawParameterValue ("linear_res");
-    pProfile      = apvts.getRawParameterValue ("profile");
-    pIntensity    = apvts.getRawParameterValue ("intensity");
+    pInputGain = apvts.getRawParameterValue ("input_gain");
+    pOutputGain = apvts.getRawParameterValue ("output_gain");
+    pGainScale = apvts.getRawParameterValue ("gain_scale");
+    pPhaseMode = apvts.getRawParameterValue ("phase_mode");
+    pAutoGain = apvts.getRawParameterValue ("auto_gain");
+    pListen = apvts.getRawParameterValue ("listen");
+    pBypass = apvts.getRawParameterValue ("bypass");
+    pInvert = apvts.getRawParameterValue ("invert");
+    pCharacter = apvts.getRawParameterValue ("character");
+    pTame = apvts.getRawParameterValue ("tame");
+    pLinearRes = apvts.getRawParameterValue ("linear_res");
+    pProfile = apvts.getRawParameterValue ("profile");
+    pIntensity = apvts.getRawParameterValue ("intensity");
     pAnalyzerTilt = apvts.getRawParameterValue ("analyzer_tilt");
     pDisplayRange = apvts.getRawParameterValue ("display_range");
 
@@ -207,7 +197,9 @@ justEqProcessor::justEqProcessor()
     apvts.addParameterListener ("tame", this);
     apvts.addParameterListener ("linear_res", this);
     for (int i = 0; i < justeq::kMaxBands; ++i)
-        for (const char* suffix : { "active", "shape", "dyn_spectral" }) // these decide whether the Spectral stage (and its latency) is in use
+        for (const char* suffix :
+             { "active", "shape",
+               "dyn_spectral" }) // these decide whether the Spectral stage (and its latency) is in use
             apvts.addParameterListener (bandParamId (i, suffix), this);
 
     eq.prepare (48000.0);
@@ -241,15 +233,13 @@ bool justEqProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
     const auto in = layouts.getMainInputChannelSet();
     const auto out = layouts.getMainOutputChannelSet();
-    if (in != out)
-        return false;
-    if (in != juce::AudioChannelSet::mono() && in != juce::AudioChannelSet::stereo())
-        return false;
+    if (in != out) return false;
+    if (in != juce::AudioChannelSet::mono() && in != juce::AudioChannelSet::stereo()) return false;
 
     if (layouts.inputBuses.size() > 1)
     {
         const auto sc = layouts.getChannelSet (true, 1);
-        if (! sc.isDisabled() && sc != juce::AudioChannelSet::mono() && sc != juce::AudioChannelSet::stereo())
+        if (!sc.isDisabled() && sc != juce::AudioChannelSet::mono() && sc != juce::AudioChannelSet::stereo())
             return false;
     }
     return true;
@@ -258,8 +248,7 @@ bool justEqProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 void justEqProcessor::prepareToPlay (double sampleRate, int)
 {
     const double prevSr = currentSampleRate.exchange (sampleRate, std::memory_order_relaxed);
-    if (std::fabs (sampleRate - prevSr) > 1.0)
-        cancelLearnInternal();
+    if (std::fabs (sampleRate - prevSr) > 1.0) cancelLearnInternal();
     analyzerNeedsPrepare.store (true, std::memory_order_release);
     eq.prepare (sampleRate);
     eq.setParams (readParams(), true);
@@ -277,38 +266,42 @@ void justEqProcessor::prepareToPlay (double sampleRate, int)
 
 justeq::EqParams justEqProcessor::readParams() const
 {
-    justeq::EqParams p {};
+    justeq::EqParams p{};
     for (int i = 0; i < justeq::kMaxBands; ++i)
     {
         const auto& src = bp[(std::size_t) i];
         auto& dst = p.bands[(std::size_t) i];
-        dst.active      = src.active->load (std::memory_order_relaxed) > 0.5f;
-        dst.bypass      = src.bypass->load (std::memory_order_relaxed) > 0.5f;
-        dst.shape       = (justeq::BandShape) std::clamp ((int) std::round (src.shape->load (std::memory_order_relaxed)), 0, 8);
-        dst.freqHz      = src.freq->load (std::memory_order_relaxed);
-        dst.gainDb      = src.gain->load (std::memory_order_relaxed);
-        dst.q           = src.q->load (std::memory_order_relaxed);
-        dst.slopeIdx    = std::clamp ((int) std::round (src.slope->load (std::memory_order_relaxed)), 0, 5);
-        dst.stereo      = (justeq::BandStereo) std::clamp ((int) std::round (src.stereo->load (std::memory_order_relaxed)), 0, 4);
-        dst.dynRangeDb  = src.dynRange->load (std::memory_order_relaxed);
+        dst.active = src.active->load (std::memory_order_relaxed) > 0.5f;
+        dst.bypass = src.bypass->load (std::memory_order_relaxed) > 0.5f;
+        dst.shape =
+            (justeq::BandShape) std::clamp ((int) std::round (src.shape->load (std::memory_order_relaxed)), 0, 8);
+        dst.freqHz = src.freq->load (std::memory_order_relaxed);
+        dst.gainDb = src.gain->load (std::memory_order_relaxed);
+        dst.q = src.q->load (std::memory_order_relaxed);
+        dst.slopeIdx = std::clamp ((int) std::round (src.slope->load (std::memory_order_relaxed)), 0, 5);
+        dst.stereo =
+            (justeq::BandStereo) std::clamp ((int) std::round (src.stereo->load (std::memory_order_relaxed)), 0, 4);
+        dst.dynRangeDb = src.dynRange->load (std::memory_order_relaxed);
         dst.dynThreshDb = src.dynThresh->load (std::memory_order_relaxed);
-        dst.dynAuto     = src.dynAuto->load (std::memory_order_relaxed) > 0.5f;
-        dst.dynExtSc    = src.dynExtSc->load (std::memory_order_relaxed) > 0.5f;
+        dst.dynAuto = src.dynAuto->load (std::memory_order_relaxed) > 0.5f;
+        dst.dynExtSc = src.dynExtSc->load (std::memory_order_relaxed) > 0.5f;
         dst.dynSpectral = src.dynSpectral->load (std::memory_order_relaxed) > 0.5f;
     }
 
-    p.inputGainDb  = pInputGain->load (std::memory_order_relaxed);
+    p.inputGainDb = pInputGain->load (std::memory_order_relaxed);
     p.outputGainDb = pOutputGain->load (std::memory_order_relaxed);
-    p.gainScale    = pGainScale->load (std::memory_order_relaxed) * 0.01f;
-    p.phaseMode    = (justeq::PhaseMode) std::clamp ((int) std::round (pPhaseMode->load (std::memory_order_relaxed)), 0, 2);
-    p.autoGain     = pAutoGain->load (std::memory_order_relaxed) > 0.5f;
-    p.listen       = (justeq::ListenMode) std::clamp ((int) std::round (pListen->load (std::memory_order_relaxed)), 0, 2);
-    p.bypass       = pBypass->load (std::memory_order_relaxed) > 0.5f;
-    p.invert       = pInvert->load (std::memory_order_relaxed) > 0.5f;
-    p.tameDb       = pTame->load (std::memory_order_relaxed);
-    p.linearRes    = std::clamp ((int) std::round (pLinearRes->load (std::memory_order_relaxed)), 0, 2);
-    p.character    = (justeq::Character) std::clamp ((int) std::round (pCharacter->load (std::memory_order_relaxed)), 0, 2);
-    p.soloBand     = soloBandIndex.load (std::memory_order_relaxed);
+    p.gainScale = pGainScale->load (std::memory_order_relaxed) * 0.01f;
+    p.phaseMode =
+        (justeq::PhaseMode) std::clamp ((int) std::round (pPhaseMode->load (std::memory_order_relaxed)), 0, 2);
+    p.autoGain = pAutoGain->load (std::memory_order_relaxed) > 0.5f;
+    p.listen = (justeq::ListenMode) std::clamp ((int) std::round (pListen->load (std::memory_order_relaxed)), 0, 2);
+    p.bypass = pBypass->load (std::memory_order_relaxed) > 0.5f;
+    p.invert = pInvert->load (std::memory_order_relaxed) > 0.5f;
+    p.tameDb = pTame->load (std::memory_order_relaxed);
+    p.linearRes = std::clamp ((int) std::round (pLinearRes->load (std::memory_order_relaxed)), 0, 2);
+    p.character =
+        (justeq::Character) std::clamp ((int) std::round (pCharacter->load (std::memory_order_relaxed)), 0, 2);
+    p.soloBand = soloBandIndex.load (std::memory_order_relaxed);
     return p;
 }
 
@@ -319,8 +312,7 @@ void justEqProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
     auto mainBuf = getBusBuffer (buffer, false, 0);
     const int mainCh = mainBuf.getNumChannels();
     const int n = mainBuf.getNumSamples();
-    if (n <= 0 || mainCh == 0)
-        return;
+    if (n <= 0 || mainCh == 0) return;
 
     float* left = mainBuf.getWritePointer (0);
     float* right = mainCh > 1 ? mainBuf.getWritePointer (1) : nullptr;
@@ -341,7 +333,8 @@ void justEqProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
     {
         int s1 = 0, n1 = 0, s2 = 0, n2 = 0;
         audioFifo.prepareToWrite (n, s1, n1, s2, n2);
-        auto writeSeg = [&] (int dst, int srcOff, int count) {
+        auto writeSeg = [&] (int dst, int srcOff, int count)
+        {
             for (int i = 0; i < count; ++i)
             {
                 const int k = srcOff + i;
@@ -403,11 +396,13 @@ void justEqProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
     meterAutoGainDb.store (m.autoGainDb, std::memory_order_relaxed);
     {
         const float prevTame = meterTameDb.load (std::memory_order_relaxed);
-        meterTameDb.store (m.tameDb <= prevTame ? m.tameDb : prevTame * decay + m.tameDb * (1.0f - decay), std::memory_order_relaxed);
+        meterTameDb.store (m.tameDb <= prevTame ? m.tameDb : prevTame * decay + m.tameDb * (1.0f - decay),
+                           std::memory_order_relaxed);
         for (std::size_t i = 0; i < m.spectralDb.size(); ++i)
         {
             const float prev = meterSpectralDb[i].load (std::memory_order_relaxed);
-            meterSpectralDb[i].store (m.spectralDb[i] <= prev ? m.spectralDb[i] : prev * decay + m.spectralDb[i] * (1.0f - decay),
+            meterSpectralDb[i].store (m.spectralDb[i] <= prev ? m.spectralDb[i]
+                                                              : prev * decay + m.spectralDb[i] * (1.0f - decay),
                                       std::memory_order_relaxed);
         }
     }
@@ -426,7 +421,8 @@ void justEqProcessor::setSoloBand (int bandIdx)
     soloBandIndex.store (clamped, std::memory_order_relaxed);
 }
 
-int justEqProcessor::addBand (justeq::BandShape shape, float freqHz, float gainDb, float q, int slopeIdx, justeq::BandStereo stereo)
+int justEqProcessor::addBand (justeq::BandShape shape, float freqHz, float gainDb, float q, int slopeIdx,
+                              justeq::BandStereo stereo)
 {
     int freeIdx = -1;
     for (int i = 0; i < justeq::kMaxBands; ++i)
@@ -437,11 +433,11 @@ int justEqProcessor::addBand (justeq::BandShape shape, float freqHz, float gainD
             break;
         }
     }
-    if (freeIdx < 0)
-        return -1;
+    if (freeIdx < 0) return -1;
 
     undoManager.beginNewTransaction ("Add EQ Band");
-    auto set = [this, freeIdx] (const char* suffix, float v) {
+    auto set = [this, freeIdx] (const char* suffix, float v)
+    {
         if (auto* p = apvts.getParameter (bandParamId (freeIdx, suffix)))
         {
             p->beginChangeGesture();
@@ -469,13 +465,12 @@ int justEqProcessor::addBand (justeq::BandShape shape, float freqHz, float gainD
 
 void justEqProcessor::deleteBand (int bandIdx)
 {
-    if (bandIdx < 0 || bandIdx >= justeq::kMaxBands)
-        return;
-    if (soloBandIndex.load (std::memory_order_relaxed) == bandIdx)
-        soloBandIndex.store (-1, std::memory_order_relaxed);
+    if (bandIdx < 0 || bandIdx >= justeq::kMaxBands) return;
+    if (soloBandIndex.load (std::memory_order_relaxed) == bandIdx) soloBandIndex.store (-1, std::memory_order_relaxed);
 
     undoManager.beginNewTransaction ("Delete EQ Band");
-    auto resetP = [this, bandIdx] (const char* suffix) {
+    auto resetP = [this, bandIdx] (const char* suffix)
+    {
         if (auto* p = apvts.getParameter (bandParamId (bandIdx, suffix)))
         {
             p->beginChangeGesture();
@@ -483,7 +478,8 @@ void justEqProcessor::deleteBand (int bandIdx)
             p->endChangeGesture();
         }
     };
-    for (const char* s : { "active", "bypass", "shape", "gain", "q", "slope", "stereo", "dyn_range", "dyn_thresh", "dyn_auto", "dyn_ext_sc", "dyn_spectral" })
+    for (const char* s : { "active", "bypass", "shape", "gain", "q", "slope", "stereo", "dyn_range", "dyn_thresh",
+                           "dyn_auto", "dyn_ext_sc", "dyn_spectral" })
         resetP (s);
     (void) apvts.copyState();
     sendChangeMessage();
@@ -491,11 +487,9 @@ void justEqProcessor::deleteBand (int bandIdx)
 
 void justEqProcessor::setBandParam (int bandIdx, const char* suffix, float plainValue, int phase)
 {
-    if (bandIdx < 0 || bandIdx >= justeq::kMaxBands)
-        return;
+    if (bandIdx < 0 || bandIdx >= justeq::kMaxBands) return;
     auto* p = apvts.getParameter (bandParamId (bandIdx, suffix));
-    if (p == nullptr)
-        return;
+    if (p == nullptr) return;
     if (phase == 0)
     {
         undoManager.beginNewTransaction ("Edit EQ Band");
@@ -551,17 +545,16 @@ void justEqProcessor::finishLearn()
 void justEqProcessor::undo()
 {
     (void) apvts.copyState();
-    if (undoManager.undo())
-        sendChangeMessage();
+    if (undoManager.undo()) sendChangeMessage();
 }
 
 void justEqProcessor::redo()
 {
-    if (undoManager.redo())
-        sendChangeMessage();
+    if (undoManager.redo()) sendChangeMessage();
 }
 
-void justEqProcessor::applyTreeUndoable (const juce::ValueTree& tree, const juce::String& transactionName, bool keepLearnAudio)
+void justEqProcessor::applyTreeUndoable (const juce::ValueTree& tree, const juce::String& transactionName,
+                                         bool keepLearnAudio)
 {
     undoManager.beginNewTransaction (transactionName);
     suppressIntensityCallback.fetch_add (1, std::memory_order_acq_rel);
@@ -574,7 +567,7 @@ void justEqProcessor::applyTreeUndoable (const juce::ValueTree& tree, const juce
             if (const auto child = tree.getChildWithProperty ("id", rp->paramID); child.hasProperty ("value"))
             {
                 const float raw = (float) child.getProperty ("value");
-                if (! std::isfinite (raw)) continue;
+                if (!std::isfinite (raw)) continue;
                 const float norm = rp->convertTo0to1 (rp->getNormalisableRange().snapToLegalValue (raw));
                 if (std::abs (rp->getValue() - norm) > 1.0e-6f)
                 {
@@ -600,14 +593,13 @@ void justEqProcessor::toggleAbSlot()
     }
 
     const auto tree = juce::ValueTree::fromXml (*abSlots[(std::size_t) next]);
-    if (! tree.isValid())
-        return;
+    if (!tree.isValid()) return;
 
     bool sameLearned = false;
     {
         const juce::ScopedLock sl (stateLock);
-        sameLearned = (bool) tree.getProperty ("hasLearned", false) == hasLearned.load (std::memory_order_relaxed)
-                   && tree.getProperty ("learnedExplanation", juce::String()).toString() == lastExplanation;
+        sameLearned = (bool) tree.getProperty ("hasLearned", false) == hasLearned.load (std::memory_order_relaxed) &&
+                      tree.getProperty ("learnedExplanation", juce::String()).toString() == lastExplanation;
     }
     applyTreeUndoable (tree, "Switch A/B", sameLearned);
     sendChangeMessage();
@@ -624,7 +616,8 @@ void justEqProcessor::applyBandsToHost (const std::array<justeq::BandParams, jus
 {
     undoManager.beginNewTransaction (transactionName);
 
-    auto setParam = [this] (const juce::String& id, float plainValue) {
+    auto setParam = [this] (const juce::String& id, float plainValue)
+    {
         if (auto* param = apvts.getParameter (id))
         {
             const float norm = param->convertTo0to1 (param->getNormalisableRange().snapToLegalValue (plainValue));
@@ -640,17 +633,17 @@ void justEqProcessor::applyBandsToHost (const std::array<justeq::BandParams, jus
     for (int i = 0; i < justeq::kMaxBands; ++i)
     {
         const auto& b = bands[(std::size_t) i];
-        setParam (bandParamId (i, "active"),     b.active ? 1.0f : 0.0f);
-        setParam (bandParamId (i, "bypass"),     b.bypass ? 1.0f : 0.0f);
-        setParam (bandParamId (i, "shape"),      (float) (int) b.shape);
-        setParam (bandParamId (i, "freq"),       b.freqHz);
-        setParam (bandParamId (i, "gain"),       b.gainDb);
-        setParam (bandParamId (i, "q"),          b.q);
-        setParam (bandParamId (i, "slope"),      (float) b.slopeIdx);
-        setParam (bandParamId (i, "stereo"),     (float) (int) b.stereo);
-        setParam (bandParamId (i, "dyn_range"),  b.dynRangeDb);
+        setParam (bandParamId (i, "active"), b.active ? 1.0f : 0.0f);
+        setParam (bandParamId (i, "bypass"), b.bypass ? 1.0f : 0.0f);
+        setParam (bandParamId (i, "shape"), (float) (int) b.shape);
+        setParam (bandParamId (i, "freq"), b.freqHz);
+        setParam (bandParamId (i, "gain"), b.gainDb);
+        setParam (bandParamId (i, "q"), b.q);
+        setParam (bandParamId (i, "slope"), (float) b.slopeIdx);
+        setParam (bandParamId (i, "stereo"), (float) (int) b.stereo);
+        setParam (bandParamId (i, "dyn_range"), b.dynRangeDb);
         setParam (bandParamId (i, "dyn_thresh"), b.dynThreshDb);
-        setParam (bandParamId (i, "dyn_auto"),   b.dynAuto ? 1.0f : 0.0f);
+        setParam (bandParamId (i, "dyn_auto"), b.dynAuto ? 1.0f : 0.0f);
         setParam (bandParamId (i, "dyn_ext_sc"), b.dynExtSc ? 1.0f : 0.0f);
         setParam (bandParamId (i, "dyn_spectral"), b.dynSpectral ? 1.0f : 0.0f);
     }
@@ -660,26 +653,23 @@ void justEqProcessor::applyBandsToHost (const std::array<justeq::BandParams, jus
         setParam ("gain_scale", 100.0f);
         setParam ("invert", 0.0f);
         setParam ("listen", 0.0f);
-        if (pBypass->load (std::memory_order_relaxed) > 0.5f)
-            setParam ("bypass", 0.0f);
+        if (pBypass->load (std::memory_order_relaxed) > 0.5f) setParam ("bypass", 0.0f);
     }
     (void) apvts.copyState();
 }
 
 void justEqProcessor::parameterChanged (const juce::String& parameterID, float)
 {
-    if (parameterID == "phase_mode" || parameterID == "tame" || parameterID == "linear_res" || parameterID.endsWith ("_dyn_spectral")
-        || parameterID.endsWith ("_active") || parameterID.endsWith ("_shape"))
+    if (parameterID == "phase_mode" || parameterID == "tame" || parameterID == "linear_res" ||
+        parameterID.endsWith ("_dyn_spectral") || parameterID.endsWith ("_active") || parameterID.endsWith ("_shape"))
     {
         updateLatency (false);
         return;
     }
 
-    if (suppressIntensityCallback.load (std::memory_order_relaxed) > 0)
-        return;
+    if (suppressIntensityCallback.load (std::memory_order_relaxed) > 0) return;
 
-    if (! hasLearned.load (std::memory_order_acquire))
-        return;
+    if (!hasLearned.load (std::memory_order_acquire)) return;
 
     // Real-time safe: defer lock, explanation formatting, and host parameter writes to the message thread.
     intensityUpdatePending.store (true, std::memory_order_release);
@@ -688,15 +678,15 @@ void justEqProcessor::parameterChanged (const juce::String& parameterID, float)
 
 void justEqProcessor::handleAsyncUpdate()
 {
-    if (! alive->load (std::memory_order_acquire))
-        return;
+    if (!alive->load (std::memory_order_acquire)) return;
 
     if (latencyUpdatePending.exchange (false, std::memory_order_acq_rel))
         setLatencySamples (reportedLatency.load (std::memory_order_relaxed));
 
     if (intensityUpdatePending.exchange (false, std::memory_order_acq_rel))
     {
-        if (suppressIntensityCallback.load (std::memory_order_relaxed) == 0 && hasLearned.load (std::memory_order_acquire))
+        if (suppressIntensityCallback.load (std::memory_order_relaxed) == 0 &&
+            hasLearned.load (std::memory_order_acquire))
         {
             justeq::AiPrediction copy;
             {
@@ -728,19 +718,20 @@ void justEqProcessor::run()
     std::vector<float> pubRing ((std::size_t) kPubLen, 0.0f), pubLinear ((std::size_t) kPubLen, 0.0f);
     int pubWrite = 0, samplesSincePub = 0;
     juce::int64 lastPubMs = 0;
-    std::array<double, justeq::InstanceShare::kBands> pubPow {};
-    auto publishSpectrum = [&] (bool force) {
+    std::array<double, justeq::InstanceShare::kBands> pubPow{};
+    auto publishSpectrum = [&] (bool force)
+    {
         const auto nowMs = juce::Time::currentTimeMillis();
-        if (share == nullptr || ! share->isAvailable()
-            || (! (force && nowMs - lastPubMs > 500) && samplesSincePub < (int) (0.1 * localLearnRate)))
+        if (share == nullptr || !share->isAvailable() ||
+            (!(force && nowMs - lastPubMs > 500) && samplesSincePub < (int) (0.1 * localLearnRate)))
             return;
         samplesSincePub = 0;
         lastPubMs = nowMs;
         for (int i = 0; i < kPubLen; ++i)
             pubLinear[(std::size_t) i] = pubRing[(std::size_t) ((pubWrite + i) % kPubLen)];
-        const auto spec = force ? justeq::SpectralProfile {}
+        const auto spec = force ? justeq::SpectralProfile{}
                                 : justeq::analyzeSpectrum (pubLinear.data(), nullptr, pubLinear.size(), localLearnRate);
-        std::array<float, justeq::InstanceShare::kBands> bands {};
+        std::array<float, justeq::InstanceShare::kBands> bands{};
         bool active = false;
         for (int b = 0; b < justeq::InstanceShare::kBands; ++b)
         {
@@ -767,7 +758,7 @@ void justEqProcessor::run()
         }
     };
 
-    while (! threadShouldExit() && ! stopWorker.load (std::memory_order_relaxed))
+    while (!threadShouldExit() && !stopWorker.load (std::memory_order_relaxed))
     {
         if (analyzerNeedsPrepare.exchange (false, std::memory_order_acq_rel))
         {
@@ -807,15 +798,14 @@ void justEqProcessor::run()
             learnScPendingR.reserve (reserveN);
         }
 
-        const bool validLearnSession = learningState.load (std::memory_order_acquire)
-                                    && ! learnResetRequested.load (std::memory_order_acquire)
-                                    && localLearnGen == learnGeneration.load (std::memory_order_acquire);
-        const bool finishNow = validLearnSession
-                            && learnFinishRequested.load (std::memory_order_acquire)
-                            && analyzer.activeLearnFrames() >= kLearnFramesMin;
+        const bool validLearnSession = learningState.load (std::memory_order_acquire) &&
+                                       !learnResetRequested.load (std::memory_order_acquire) &&
+                                       localLearnGen == learnGeneration.load (std::memory_order_acquire);
+        const bool finishNow = validLearnSession && learnFinishRequested.load (std::memory_order_acquire) &&
+                               analyzer.activeLearnFrames() >= kLearnFramesMin;
 
         int ready = audioFifo.getNumReady();
-        if (ready <= 0 && ! finishNow)
+        if (ready <= 0 && !finishNow)
         {
             publishSpectrum (true); // keep our heartbeat alive while the host is not processing
             wait (25);
@@ -823,7 +813,7 @@ void justEqProcessor::run()
         }
 
         int completedFrames = 0;
-        while (ready > 0 && ! threadShouldExit() && ! stopWorker.load (std::memory_order_relaxed))
+        while (ready > 0 && !threadShouldExit() && !stopWorker.load (std::memory_order_relaxed))
         {
             const int chunk = std::min (ready, (int) tempL.size());
             int s1 = 0, n1 = 0, s2 = 0, n2 = 0;
@@ -853,16 +843,17 @@ void justEqProcessor::run()
             completedFrames += analyzer.pushSamples (tempL.data(), tempR.data(), (std::size_t) count);
             ready = audioFifo.getNumReady();
 
-            if (learningState.load (std::memory_order_relaxed)
-                && ! learnResetRequested.load (std::memory_order_acquire)
-                && localLearnGen == learnGeneration.load (std::memory_order_acquire)
-                && learnAudioPendingL.size() < (std::size_t) (15.0 * localLearnRate))
+            if (learningState.load (std::memory_order_relaxed) &&
+                !learnResetRequested.load (std::memory_order_acquire) &&
+                localLearnGen == learnGeneration.load (std::memory_order_acquire) &&
+                learnAudioPendingL.size() < (std::size_t) (15.0 * localLearnRate))
             {
                 float peak = 0.0f, scPeak = 0.0f;
                 for (int i = 0; i < count; ++i)
                 {
                     peak = std::max ({ peak, std::fabs (tempL[(std::size_t) i]), std::fabs (tempR[(std::size_t) i]) });
-                    scPeak = std::max ({ scPeak, std::fabs (tempScL[(std::size_t) i]), std::fabs (tempScR[(std::size_t) i]) });
+                    scPeak = std::max (
+                        { scPeak, std::fabs (tempScL[(std::size_t) i]), std::fabs (tempScR[(std::size_t) i]) });
                 }
                 if (peak > 0.00126f) // -58 dBFS gate
                 {
@@ -870,16 +861,14 @@ void justEqProcessor::run()
                     learnAudioPendingR.insert (learnAudioPendingR.end(), tempR.begin(), tempR.begin() + count);
                     learnScPendingL.insert (learnScPendingL.end(), tempScL.begin(), tempScL.begin() + count);
                     learnScPendingR.insert (learnScPendingR.end(), tempScR.begin(), tempScR.begin() + count);
-                    if (scPeak > 0.00126f && scBusAvailable.load (std::memory_order_relaxed))
-                        learnSawExtSc = true;
+                    if (scPeak > 0.00126f && scBusAvailable.load (std::memory_order_relaxed)) learnSawExtSc = true;
                 }
             }
         }
 
         publishSpectrum (false);
 
-        if (completedFrames <= 0 && ! finishNow)
-            continue;
+        if (completedFrames <= 0 && !finishNow) continue;
 
         const float inLufs = analyzer.recentLufs (60);
         meterInLufs.store (inLufs, std::memory_order_relaxed);
@@ -903,19 +892,19 @@ void justEqProcessor::run()
         }
 
         // Smart Learn / Smart Unmask state machine (15 s active audio, or Finish after 3 s)
-        if (learningState.load (std::memory_order_acquire)
-            && ! learnResetRequested.load (std::memory_order_acquire)
-            && localLearnGen == learnGeneration.load (std::memory_order_acquire))
+        if (learningState.load (std::memory_order_acquire) && !learnResetRequested.load (std::memory_order_acquire) &&
+            localLearnGen == learnGeneration.load (std::memory_order_acquire))
         {
             const int activeFrames = analyzer.activeLearnFrames();
             waitingAudioState.store (silentNow && activeFrames < kLearnFramesNeeded, std::memory_order_relaxed);
             const float prog = std::clamp ((float) activeFrames / (float) kLearnFramesNeeded, 0.0f, 1.0f);
             learnProgressState.store (prog, std::memory_order_relaxed);
 
-            if (activeFrames >= kLearnFramesNeeded
-                || (activeFrames >= kLearnFramesMin && learnFinishRequested.load (std::memory_order_acquire)))
+            if (activeFrames >= kLearnFramesNeeded ||
+                (activeFrames >= kLearnFramesMin && learnFinishRequested.load (std::memory_order_acquire)))
             {
-                if (localLearnGen != learnGeneration.load (std::memory_order_acquire) || stopWorker.load (std::memory_order_relaxed))
+                if (localLearnGen != learnGeneration.load (std::memory_order_acquire) ||
+                    stopWorker.load (std::memory_order_relaxed))
                     continue;
 
                 learnApplying.store (true, std::memory_order_release);
@@ -926,18 +915,20 @@ void justEqProcessor::run()
                 const auto feat = analyzer.computeLearnFeatures();
                 const auto mainSpec = justeq::analyzeSpectrum (learnAudioPendingL.data(), learnAudioPendingR.data(),
                                                                learnAudioPendingL.size(), localLearnRate, &stopWorker);
-                if (localLearnGen != learnGeneration.load (std::memory_order_acquire) || stopWorker.load (std::memory_order_relaxed))
+                if (localLearnGen != learnGeneration.load (std::memory_order_acquire) ||
+                    stopWorker.load (std::memory_order_relaxed))
                     continue;
 
-                const auto selProfile = (justeq::SourceProfile) std::clamp ((int) std::round (pProfile->load()), 0, justeq::kNumProfiles);
+                const auto selProfile =
+                    (justeq::SourceProfile) std::clamp ((int) std::round (pProfile->load()), 0, justeq::kNumProfiles);
                 const float intensity = pIntensity->load (std::memory_order_relaxed) * 0.01f;
 
-                justeq::AiPrediction pred {};
+                justeq::AiPrediction pred{};
                 juce::String unmaskedAgainst;
-                if (! learnSawExtSc && learnPeerCount >= 10)
+                if (!learnSawExtSc && learnPeerCount >= 10)
                 {
                     // Smart Unmask against another justEq instance's averaged spectrum (no sidechain routing)
-                    std::array<float, justeq::kThirdOctBands> peerDb {};
+                    std::array<float, justeq::kThirdOctBands> peerDb{};
                     for (std::size_t b = 0; b < justeq::kThirdOctBands; ++b)
                         peerDb[b] = (float) (10.0 * std::log10 (learnPeerPow[b] / (double) learnPeerCount + 1.0e-12));
                     const auto peerSpec = justeq::AiEngine::profileFromBandDb (peerDb);
@@ -947,24 +938,26 @@ void justEqProcessor::run()
                     else
                         pred = justeq::AiEngine::predictSmartLearn (feat, mainSpec, selProfile);
                 }
-                else if (learnSawExtSc && ! learnScPendingL.empty())
+                else if (learnSawExtSc && !learnScPendingL.empty())
                 {
                     const auto scSpec = justeq::analyzeSpectrum (learnScPendingL.data(), learnScPendingR.data(),
                                                                  learnScPendingL.size(), localLearnRate, &stopWorker);
-                    if (localLearnGen != learnGeneration.load (std::memory_order_acquire) || stopWorker.load (std::memory_order_relaxed))
+                    if (localLearnGen != learnGeneration.load (std::memory_order_acquire) ||
+                        stopWorker.load (std::memory_order_relaxed))
                         continue;
                     pred = justeq::AiEngine::predictSmartUnmask (mainSpec, scSpec);
-                    if (pred.numBands == 0)
-                        pred = justeq::AiEngine::predictSmartLearn (feat, mainSpec, selProfile);
+                    if (pred.numBands == 0) pred = justeq::AiEngine::predictSmartLearn (feat, mainSpec, selProfile);
                 }
                 else
                 {
                     pred = justeq::AiEngine::predictSmartLearn (feat, mainSpec, selProfile);
                     justeq::AiEngine::refineOnAudio (pred, intensity, learnAudioPendingL.data(),
-                                                     learnAudioPendingR.data(), learnAudioPendingL.size(), localLearnRate, &stopWorker);
+                                                     learnAudioPendingR.data(), learnAudioPendingL.size(),
+                                                     localLearnRate, &stopWorker);
                 }
 
-                if (localLearnGen != learnGeneration.load (std::memory_order_acquire) || stopWorker.load (std::memory_order_relaxed))
+                if (localLearnGen != learnGeneration.load (std::memory_order_acquire) ||
+                    stopWorker.load (std::memory_order_relaxed))
                     continue;
 
                 const auto scaledBands = justeq::AiEngine::applyIntensity (pred, intensity);
@@ -976,11 +969,12 @@ void justEqProcessor::run()
                     learnAudioL.swap (learnAudioPendingL);
                     learnAudioR.swap (learnAudioPendingR);
                     lastExplanation = juce::String (justeq::AiEngine::explain (pred, intensity));
-                    lastSummary = (pred.smartUnmask ? juce::String ("Smart Unmask")
-                                                          + (unmaskedAgainst.isNotEmpty() ? " vs " + unmaskedAgainst : juce::String())
-                                                    : juce::String (justeq::profileName (pred.detectedProfile)))
-                                + sep + juce::String (pred.numBands) + (pred.numBands == 1 ? " band" : " bands")
-                                + sep + juce::String (feat.lufsIntegrated, 1) + " LUFS";
+                    lastSummary = (pred.smartUnmask
+                                       ? juce::String ("Smart Unmask") +
+                                             (unmaskedAgainst.isNotEmpty() ? " vs " + unmaskedAgainst : juce::String())
+                                       : juce::String (justeq::profileName (pred.detectedProfile))) +
+                                  sep + juce::String (pred.numBands) + (pred.numBands == 1 ? " band" : " bands") + sep +
+                                  juce::String (feat.lufsIntegrated, 1) + " LUFS";
                 }
                 hasLearned.store (true, std::memory_order_release);
                 meterDetectedProfile.store ((int) pred.detectedProfile, std::memory_order_relaxed);
@@ -988,17 +982,19 @@ void justEqProcessor::run()
 
                 auto guard = alive;
                 const uint64_t applyGen = localLearnGen;
-                juce::MessageManager::callAsync ([this, guard, applyGen, scaledBands] {
-                    if (! guard->load (std::memory_order_acquire)
-                        || ! learnApplying.load (std::memory_order_acquire)
-                        || applyGen != learnGeneration.load (std::memory_order_acquire))
-                        return;
-                    applyBandsToHost (scaledBands, true, "Smart Learn EQ");
-                    learnApplying.store (false, std::memory_order_release);
-                    learningState.store (false, std::memory_order_release);
-                    waitingAudioState.store (false, std::memory_order_relaxed);
-                    sendChangeMessage();
-                });
+                juce::MessageManager::callAsync (
+                    [this, guard, applyGen, scaledBands]
+                    {
+                        if (!guard->load (std::memory_order_acquire) ||
+                            !learnApplying.load (std::memory_order_acquire) ||
+                            applyGen != learnGeneration.load (std::memory_order_acquire))
+                            return;
+                        applyBandsToHost (scaledBands, true, "Smart Learn EQ");
+                        learnApplying.store (false, std::memory_order_release);
+                        learningState.store (false, std::memory_order_release);
+                        waitingAudioState.store (false, std::memory_order_relaxed);
+                        sendChangeMessage();
+                    });
             }
         }
     }
@@ -1006,29 +1002,29 @@ void justEqProcessor::run()
 
 justEqProcessor::Telemetry justEqProcessor::getTelemetry() const
 {
-    Telemetry t {};
-    t.inputPeakDb           = meterInPeakDb.load (std::memory_order_relaxed);
-    t.outputPeakDb          = meterOutPeakDb.load (std::memory_order_relaxed);
-    t.autoGainDb            = meterAutoGainDb.load (std::memory_order_relaxed);
-    t.tameDb                = meterTameDb.load (std::memory_order_relaxed);
+    Telemetry t{};
+    t.inputPeakDb = meterInPeakDb.load (std::memory_order_relaxed);
+    t.outputPeakDb = meterOutPeakDb.load (std::memory_order_relaxed);
+    t.autoGainDb = meterAutoGainDb.load (std::memory_order_relaxed);
+    t.tameDb = meterTameDb.load (std::memory_order_relaxed);
     for (std::size_t i = 0; i < t.spectralDb.size(); ++i)
         t.spectralDb[i] = meterSpectralDb[i].load (std::memory_order_relaxed);
-    t.inputLufs             = meterInLufs.load (std::memory_order_relaxed);
-    t.crestDb               = meterCrestDb.load (std::memory_order_relaxed);
-    t.subRatio              = meterSubRatio.load (std::memory_order_relaxed);
-    t.latencySamples        = reportedLatency.load (std::memory_order_relaxed);
-    t.sampleRate            = currentSampleRate.load (std::memory_order_relaxed);
+    t.inputLufs = meterInLufs.load (std::memory_order_relaxed);
+    t.crestDb = meterCrestDb.load (std::memory_order_relaxed);
+    t.subRatio = meterSubRatio.load (std::memory_order_relaxed);
+    t.latencySamples = reportedLatency.load (std::memory_order_relaxed);
+    t.sampleRate = currentSampleRate.load (std::memory_order_relaxed);
     t.sidechainBusConnected = scBusAvailable.load (std::memory_order_relaxed);
-    t.sidechainActive       = scSignalActive.load (std::memory_order_relaxed);
-    t.soloBand              = soloBandIndex.load (std::memory_order_relaxed);
-    t.detectedProfile       = (justeq::SourceProfile) meterDetectedProfile.load (std::memory_order_relaxed);
-    t.detectedConfidence    = meterDetectedConf.load (std::memory_order_relaxed);
-    t.learning              = isLearning();
-    t.waitingForAudio       = waitingAudioState.load (std::memory_order_relaxed);
-    t.learnProgress         = learnProgressState.load (std::memory_order_relaxed);
-    t.params                = readParams();
-    t.analyzerTiltIdx       = std::clamp ((int) std::round (pAnalyzerTilt->load (std::memory_order_relaxed)), 0, 2);
-    t.displayRangeIdx       = std::clamp ((int) std::round (pDisplayRange->load (std::memory_order_relaxed)), 0, 3);
+    t.sidechainActive = scSignalActive.load (std::memory_order_relaxed);
+    t.soloBand = soloBandIndex.load (std::memory_order_relaxed);
+    t.detectedProfile = (justeq::SourceProfile) meterDetectedProfile.load (std::memory_order_relaxed);
+    t.detectedConfidence = meterDetectedConf.load (std::memory_order_relaxed);
+    t.learning = isLearning();
+    t.waitingForAudio = waitingAudioState.load (std::memory_order_relaxed);
+    t.learnProgress = learnProgressState.load (std::memory_order_relaxed);
+    t.params = readParams();
+    t.analyzerTiltIdx = std::clamp ((int) std::round (pAnalyzerTilt->load (std::memory_order_relaxed)), 0, 2);
+    t.displayRangeIdx = std::clamp ((int) std::round (pDisplayRange->load (std::memory_order_relaxed)), 0, 3);
     for (int i = 0; i < justeq::kMaxBands; ++i)
         t.bandDynDb[(std::size_t) i] = meterBandDynDb[(std::size_t) i].load (std::memory_order_relaxed);
 
@@ -1052,7 +1048,7 @@ justEqProcessor::Telemetry justEqProcessor::getTelemetry() const
         else
         {
             float midSum = 0.0f;
-            static constexpr double probeHz[5] { 200.0, 500.0, 1000.0, 2500.0, 6000.0 };
+            static constexpr double probeHz[5]{ 200.0, 500.0, 1000.0, 2500.0, 6000.0 };
             for (double f : probeHz)
                 midSum += justeq::EqEngine::totalResponseDb (t.params, t.bandDynDb, f, t.sampleRate);
             const float avgEqDb = midSum / 5.0f;
@@ -1070,9 +1066,9 @@ void justEqProcessor::copySpectrumHistory (std::array<float, kSpecHistory>& preD
     for (int i = 0; i < kSpecHistory; ++i)
     {
         const std::size_t idx = (std::size_t) ((w + i) & (kSpecHistory - 1));
-        preDest[(std::size_t) i]  = preRing[idx].load (std::memory_order_relaxed);
+        preDest[(std::size_t) i] = preRing[idx].load (std::memory_order_relaxed);
         postDest[(std::size_t) i] = postRing[idx].load (std::memory_order_relaxed);
-        scDest[(std::size_t) i]   = scRing[idx].load (std::memory_order_relaxed);
+        scDest[(std::size_t) i] = scRing[idx].load (std::memory_order_relaxed);
     }
 }
 
@@ -1083,9 +1079,9 @@ justEqProcessor::MixSnapshot justEqProcessor::mixSnapshot() const
     m.selfActive = ownActive.load (std::memory_order_relaxed);
     for (int b = 0; b < justeq::InstanceShare::kBands; ++b)
         m.selfBandDb[(std::size_t) b] = ownBandDb[(std::size_t) b].load (std::memory_order_relaxed);
-    if (share != nullptr)
-        m.peers = share->peers();
-    std::sort (m.peers.begin(), m.peers.end(), [] (const auto& a, const auto& b) { return a.name.compareNatural (b.name) < 0; });
+    if (share != nullptr) m.peers = share->peers();
+    std::sort (m.peers.begin(), m.peers.end(),
+               [] (const auto& a, const auto& b) { return a.name.compareNatural (b.name) < 0; });
     return m;
 }
 
@@ -1111,9 +1107,10 @@ void justEqProcessor::setUnmaskPeer (const juce::String& name)
 juce::String justEqProcessor::instanceName() const
 {
     const juce::ScopedLock sl (stateLock);
-    if (trackName.isNotEmpty())
-        return trackName;
-    return "justEq " + juce::String::toHexString ((int) (reinterpret_cast<std::uintptr_t> (this) >> 4) & 0xffff).paddedLeft ('0', 4).toUpperCase();
+    if (trackName.isNotEmpty()) return trackName;
+    return "justEq " + juce::String::toHexString ((int) (reinterpret_cast<std::uintptr_t> (this) >> 4) & 0xffff)
+                           .paddedLeft ('0', 4)
+                           .toUpperCase();
 }
 
 void justEqProcessor::updateTrackProperties (const TrackProperties& props)
@@ -1141,7 +1138,7 @@ juce::String justEqProcessor::matchReference (const juce::File& file)
     double learnedSr = 48000.0;
     {
         const juce::ScopedLock sl (stateLock);
-        if (! hasLearned.load() || learnAudioL.empty())
+        if (!hasLearned.load() || learnAudioL.empty())
             return "Press Learn on your track first, then match a reference.";
         l = learnAudioL;
         r = learnAudioR;
@@ -1157,19 +1154,16 @@ juce::String justEqProcessor::matchReference (const juce::File& file)
     const auto total = reader->lengthInSamples;
     const auto start = total > (juce::int64) (reader->sampleRate * 40.0) ? total / 5 : 0;
     const int len = (int) std::min<juce::int64> (total - start, (juce::int64) (reader->sampleRate * 60.0));
-    if (len < 4096)
-        return "The reference audio is too short.";
+    if (len < 4096) return "The reference audio is too short.";
 
     juce::AudioBuffer<float> buf (2, len);
     buf.clear();
-    if (! reader->read (&buf, 0, len, start, true, true))
-        return "Couldn't read " + file.getFileName() + ".";
+    if (!reader->read (&buf, 0, len, start, true, true)) return "Couldn't read " + file.getFileName() + ".";
 
     const auto trackSpec = justeq::analyzeSpectrum (l.data(), r.data(), l.size(), learnedSr);
-    const auto refSpec = justeq::analyzeSpectrum (buf.getReadPointer (0), buf.getReadPointer (1),
-                                                  (std::size_t) len, reader->sampleRate);
-    if (! trackSpec.valid || ! refSpec.valid)
-        return "The reference audio is silent.";
+    const auto refSpec =
+        justeq::analyzeSpectrum (buf.getReadPointer (0), buf.getReadPointer (1), (std::size_t) len, reader->sampleRate);
+    if (!trackSpec.valid || !refSpec.valid) return "The reference audio is silent.";
 
     const float intensity = pIntensity->load (std::memory_order_relaxed) * 0.01f;
     auto pred = justeq::AiEngine::matchReference (trackSpec, refSpec, file.getFileNameWithoutExtension().toStdString());
@@ -1181,7 +1175,8 @@ juce::String justEqProcessor::matchReference (const juce::File& file)
         const juce::ScopedLock sl (stateLock);
         learnedPrediction = pred;
         lastExplanation = juce::String (justeq::AiEngine::explain (pred, intensity));
-        lastSummary = "Match" + sep + file.getFileNameWithoutExtension() + sep + juce::String (pred.numBands) + " bands";
+        lastSummary =
+            "Match" + sep + file.getFileNameWithoutExtension() + sep + juce::String (pred.numBands) + " bands";
         text = lastExplanation;
     }
     hasLearned.store (true, std::memory_order_release);
@@ -1192,14 +1187,14 @@ juce::String justEqProcessor::matchReference (const juce::File& file)
 
 justEqProcessor::Warning justEqProcessor::currentWarning (const Telemetry& t)
 {
-    const bool playing = t.inputLufs > -60.0f && ! t.params.bypass && ! t.learning;
-    Warning w {};
+    const bool playing = t.inputLufs > -60.0f && !t.params.bypass && !t.learning;
+    Warning w{};
 
     if (playing)
     {
         // 1. Output clipping check (only in normal Output monitoring when trim has headroom left)
-        if (t.outputPeakDb > -0.3f && t.soloBand < 0
-            && t.params.listen == justeq::ListenMode::Output && t.params.outputGainDb > -23.5f)
+        if (t.outputPeakDb > -0.3f && t.soloBand < 0 && t.params.listen == justeq::ListenMode::Output &&
+            t.params.outputGainDb > -23.5f)
         {
             const float targetOut = juce::jmax (-24.0f, t.params.outputGainDb - 3.0f);
             w = { "Output is clipping. Fix: Output -3 dB", "output_gain", targetOut, false, 0.0f };
@@ -1208,16 +1203,16 @@ justEqProcessor::Warning justEqProcessor::currentWarning (const Telemetry& t)
         {
             // 2. Unfiltered sub rumble on non-bass instruments
             const auto p = t.detectedProfile;
-            const bool nonBass = (p == justeq::SourceProfile::Vocal || p == justeq::SourceProfile::Guitar
-                               || p == justeq::SourceProfile::Keys || p == justeq::SourceProfile::Strings
-                               || p == justeq::SourceProfile::Horns);
+            const bool nonBass = (p == justeq::SourceProfile::Vocal || p == justeq::SourceProfile::Guitar ||
+                                  p == justeq::SourceProfile::Keys || p == justeq::SourceProfile::Strings ||
+                                  p == justeq::SourceProfile::Horns);
             const float inv = t.params.invert ? -1.0f : 1.0f;
             bool hasLowCut = false;
             int activeCount = 0;
             float maxBoost = 0.0f;
             for (const auto& b : t.params.bands)
             {
-                if (! b.active) continue;
+                if (!b.active) continue;
                 ++activeCount;
                 if (b.bypass) continue;
                 if (b.shape == justeq::BandShape::LowCut && b.freqHz >= 40.0f) hasLowCut = true;
@@ -1225,20 +1220,26 @@ justEqProcessor::Warning justEqProcessor::currentWarning (const Telemetry& t)
                     maxBoost = std::max (maxBoost, b.gainDb * t.params.gainScale * inv);
             }
 
-            if (nonBass && t.detectedConfidence > 0.55f && t.subRatio > 0.42f
-                && ! hasLowCut && activeCount < justeq::kMaxBands)
+            if (nonBass && t.detectedConfidence > 0.55f && t.subRatio > 0.42f && !hasLowCut &&
+                activeCount < justeq::kMaxBands)
             {
                 w = { "Sub rumble detected. Fix: add 80 Hz Low Cut", "lowcut_fix", 0.0f, true, 80.0f };
             }
-            else if (maxBoost > 10.0f && ! t.params.autoGain)
+            else if (maxBoost > 10.0f && !t.params.autoGain)
             {
-                w = { "Heavy EQ boost (+" + juce::String (maxBoost, 0) + " dB). Fix: enable Auto-Gain", "auto_gain", 1.0f, false, 0.0f };
+                w = { "Heavy EQ boost (+" + juce::String (maxBoost, 0) + " dB). Fix: enable Auto-Gain", "auto_gain",
+                      1.0f, false, 0.0f };
             }
         }
     }
 
-    if (w.text.isNotEmpty()) { heldWarning = w; warnHoldTicks = 90; } // ~3 s hold, zero flicker
-    else if (warnHoldTicks > 0 && --warnHoldTicks == 0) heldWarning = {};
+    if (w.text.isNotEmpty())
+    {
+        heldWarning = w;
+        warnHoldTicks = 90;
+    } // ~3 s hold, zero flicker
+    else if (warnHoldTicks > 0 && --warnHoldTicks == 0)
+        heldWarning = {};
     return heldWarning;
 }
 
@@ -1252,7 +1253,8 @@ void justEqProcessor::applyWarningFix (const Warning& w)
     {
         undoManager.beginNewTransaction ("Fix warning");
         param->beginChangeGesture();
-        param->setValueNotifyingHost (param->convertTo0to1 (param->getNormalisableRange().snapToLegalValue (w.fixValue)));
+        param->setValueNotifyingHost (
+            param->convertTo0to1 (param->getNormalisableRange().snapToLegalValue (w.fixValue)));
         param->endChangeGesture();
     }
     heldWarning = {};
@@ -1274,6 +1276,7 @@ std::unique_ptr<juce::XmlElement> justEqProcessor::createStateXml()
 
     {
         const juce::ScopedLock sl (stateLock);
+        tree.setProperty ("stateVersion", kStateVersion, nullptr);
         tree.setProperty ("hasLearned", hasLearned.load (std::memory_order_relaxed), nullptr);
         tree.setProperty ("learnedSummary", lastSummary, nullptr);
         tree.setProperty ("learnedExplanation", lastExplanation, nullptr);
@@ -1282,31 +1285,31 @@ std::unique_ptr<juce::XmlElement> justEqProcessor::createStateXml()
         if (hasLearned.load (std::memory_order_relaxed))
         {
             tree.setProperty ("ai_numBands", learnedPrediction.numBands, nullptr);
-            tree.setProperty ("ai_profile",  (int) learnedPrediction.detectedProfile, nullptr);
-            tree.setProperty ("ai_conf",     learnedPrediction.confidence, nullptr);
-            tree.setProperty ("ai_unmask",   learnedPrediction.smartUnmask, nullptr);
+            tree.setProperty ("ai_profile", (int) learnedPrediction.detectedProfile, nullptr);
+            tree.setProperty ("ai_conf", learnedPrediction.confidence, nullptr);
+            tree.setProperty ("ai_unmask", learnedPrediction.smartUnmask, nullptr);
             tree.setProperty ("ai_refMatch", learnedPrediction.referenceMatch, nullptr);
-            tree.setProperty ("ai_tested",   learnedPrediction.testedOnAudio, nullptr);
-            tree.setProperty ("ai_before",   learnedPrediction.beforeErrDb, nullptr);
-            tree.setProperty ("ai_after",    learnedPrediction.afterErrDb, nullptr);
-            tree.setProperty ("ai_refName",  juce::String (learnedPrediction.refName), nullptr);
+            tree.setProperty ("ai_tested", learnedPrediction.testedOnAudio, nullptr);
+            tree.setProperty ("ai_before", learnedPrediction.beforeErrDb, nullptr);
+            tree.setProperty ("ai_after", learnedPrediction.afterErrDb, nullptr);
+            tree.setProperty ("ai_refName", juce::String (learnedPrediction.refName), nullptr);
             for (int i = 0; i < justeq::kMaxBands; ++i)
             {
                 const auto& b = learnedPrediction.baseBands[(std::size_t) i];
                 const juce::String p = "ai_b" + juce::String (i) + "_";
                 tree.setProperty (p + "act", b.active, nullptr);
-                if (! b.active) continue;
-                tree.setProperty (p + "sh",  (int) b.shape, nullptr);
-                tree.setProperty (p + "hz",  b.freqHz, nullptr);
-                tree.setProperty (p + "db",  b.gainDb, nullptr);
-                tree.setProperty (p + "q",   b.q, nullptr);
-                tree.setProperty (p + "sl",  b.slopeIdx, nullptr);
-                tree.setProperty (p + "st",  (int) b.stereo, nullptr);
-                tree.setProperty (p + "dr",  b.dynRangeDb, nullptr);
-                tree.setProperty (p + "dt",  b.dynThreshDb, nullptr);
-                tree.setProperty (p + "da",  b.dynAuto, nullptr);
-                tree.setProperty (p + "ds",  b.dynExtSc, nullptr);
-                tree.setProperty (p + "dx",  b.dynSpectral, nullptr);
+                if (!b.active) continue;
+                tree.setProperty (p + "sh", (int) b.shape, nullptr);
+                tree.setProperty (p + "hz", b.freqHz, nullptr);
+                tree.setProperty (p + "db", b.gainDb, nullptr);
+                tree.setProperty (p + "q", b.q, nullptr);
+                tree.setProperty (p + "sl", b.slopeIdx, nullptr);
+                tree.setProperty (p + "st", (int) b.stereo, nullptr);
+                tree.setProperty (p + "dr", b.dynRangeDb, nullptr);
+                tree.setProperty (p + "dt", b.dynThreshDb, nullptr);
+                tree.setProperty (p + "da", b.dynAuto, nullptr);
+                tree.setProperty (p + "ds", b.dynExtSc, nullptr);
+                tree.setProperty (p + "dx", b.dynSpectral, nullptr);
             }
         }
     }
@@ -1316,8 +1319,7 @@ std::unique_ptr<juce::XmlElement> justEqProcessor::createStateXml()
 void justEqProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
     std::unique_ptr<juce::XmlElement> xml (getXmlFromBinary (data, sizeInBytes));
-    if (xml != nullptr)
-        applyStateXml (*xml, true);
+    if (xml != nullptr) applyStateXml (*xml, true);
 }
 
 void justEqProcessor::restoreLearnedFromTree (const juce::ValueTree& tree, bool keepLearnAudio)
@@ -1325,44 +1327,43 @@ void justEqProcessor::restoreLearnedFromTree (const juce::ValueTree& tree, bool 
     const bool learned = (bool) tree.getProperty ("hasLearned", false);
     lastSummary = tree.getProperty ("learnedSummary", juce::String()).toString();
     lastExplanation = tree.getProperty ("learnedExplanation", juce::String()).toString();
-    if (! keepLearnAudio)
+    if (!keepLearnAudio)
     {
         learnAudioL.clear();
         learnAudioR.clear();
     }
-    if (tree.hasProperty ("presetName"))
-        currentPresetName = tree.getProperty ("presetName").toString();
-    if (tree.hasProperty ("unmaskPeer"))
-        unmaskPeer = tree.getProperty ("unmaskPeer").toString();
+    if (tree.hasProperty ("presetName")) currentPresetName = tree.getProperty ("presetName").toString();
+    if (tree.hasProperty ("unmaskPeer")) unmaskPeer = tree.getProperty ("unmaskPeer").toString();
 
     if (learned)
     {
         learnedPrediction = {};
-        learnedPrediction.numBands        = juce::jlimit (0, justeq::kMaxBands, (int) tree.getProperty ("ai_numBands", 0));
-        learnedPrediction.detectedProfile = (justeq::SourceProfile) juce::jlimit (0, justeq::kNumProfiles, (int) tree.getProperty ("ai_profile", 1));
-        learnedPrediction.confidence      = juce::jlimit (0.0f, 1.0f, (float) tree.getProperty ("ai_conf", 0.9));
-        learnedPrediction.smartUnmask     = (bool) tree.getProperty ("ai_unmask", false);
-        learnedPrediction.referenceMatch  = (bool) tree.getProperty ("ai_refMatch", false);
-        learnedPrediction.testedOnAudio   = (bool) tree.getProperty ("ai_tested", false);
-        learnedPrediction.beforeErrDb     = (float) tree.getProperty ("ai_before", 0.0);
-        learnedPrediction.afterErrDb      = (float) tree.getProperty ("ai_after", 0.0);
-        learnedPrediction.refName         = tree.getProperty ("ai_refName", juce::String()).toString().toStdString();
+        learnedPrediction.numBands = juce::jlimit (0, justeq::kMaxBands, (int) tree.getProperty ("ai_numBands", 0));
+        learnedPrediction.detectedProfile =
+            (justeq::SourceProfile) juce::jlimit (0, justeq::kNumProfiles, (int) tree.getProperty ("ai_profile", 1));
+        learnedPrediction.confidence = juce::jlimit (0.0f, 1.0f, (float) tree.getProperty ("ai_conf", 0.9));
+        learnedPrediction.smartUnmask = (bool) tree.getProperty ("ai_unmask", false);
+        learnedPrediction.referenceMatch = (bool) tree.getProperty ("ai_refMatch", false);
+        learnedPrediction.testedOnAudio = (bool) tree.getProperty ("ai_tested", false);
+        learnedPrediction.beforeErrDb = (float) tree.getProperty ("ai_before", 0.0);
+        learnedPrediction.afterErrDb = (float) tree.getProperty ("ai_after", 0.0);
+        learnedPrediction.refName = tree.getProperty ("ai_refName", juce::String()).toString().toStdString();
         for (int i = 0; i < justeq::kMaxBands; ++i)
         {
             const juce::String p = "ai_b" + juce::String (i) + "_";
             auto& b = learnedPrediction.baseBands[(std::size_t) i];
             b.active = (bool) tree.getProperty (p + "act", false);
-            if (! b.active) continue;
-            b.shape       = (justeq::BandShape) juce::jlimit (0, 8, (int) tree.getProperty (p + "sh", 0));
-            b.freqHz      = juce::jlimit (20.0f, 20000.0f, (float) tree.getProperty (p + "hz", 1000.0));
-            b.gainDb      = juce::jlimit (-24.0f, 24.0f, (float) tree.getProperty (p + "db", 0.0));
-            b.q           = juce::jlimit (0.1f, 18.0f, (float) tree.getProperty (p + "q", 1.0));
-            b.slopeIdx    = juce::jlimit (0, 5, (int) tree.getProperty (p + "sl", 1));
-            b.stereo      = (justeq::BandStereo) juce::jlimit (0, 4, (int) tree.getProperty (p + "st", 0));
-            b.dynRangeDb  = juce::jlimit (-24.0f, 24.0f, (float) tree.getProperty (p + "dr", 0.0));
+            if (!b.active) continue;
+            b.shape = (justeq::BandShape) juce::jlimit (0, 8, (int) tree.getProperty (p + "sh", 0));
+            b.freqHz = juce::jlimit (20.0f, 20000.0f, (float) tree.getProperty (p + "hz", 1000.0));
+            b.gainDb = juce::jlimit (-24.0f, 24.0f, (float) tree.getProperty (p + "db", 0.0));
+            b.q = juce::jlimit (0.1f, 18.0f, (float) tree.getProperty (p + "q", 1.0));
+            b.slopeIdx = juce::jlimit (0, 5, (int) tree.getProperty (p + "sl", 1));
+            b.stereo = (justeq::BandStereo) juce::jlimit (0, 4, (int) tree.getProperty (p + "st", 0));
+            b.dynRangeDb = juce::jlimit (-24.0f, 24.0f, (float) tree.getProperty (p + "dr", 0.0));
             b.dynThreshDb = juce::jlimit (-60.0f, 0.0f, (float) tree.getProperty (p + "dt", -20.0));
-            b.dynAuto     = (bool) tree.getProperty (p + "da", true);
-            b.dynExtSc    = (bool) tree.getProperty (p + "ds", false);
+            b.dynAuto = (bool) tree.getProperty (p + "da", true);
+            b.dynExtSc = (bool) tree.getProperty (p + "ds", false);
             b.dynSpectral = (bool) tree.getProperty (p + "dx", false);
         }
     }
@@ -1371,8 +1372,7 @@ void justEqProcessor::restoreLearnedFromTree (const juce::ValueTree& tree, bool 
 
 void justEqProcessor::applyStateXml (const juce::XmlElement& xml, bool snapDsp)
 {
-    if (! xml.hasTagName (apvts.state.getType()))
-        return;
+    if (!xml.hasTagName (apvts.state.getType())) return;
 
     cancelLearnInternal();
     soloBandIndex.store (-1, std::memory_order_relaxed);
@@ -1399,7 +1399,8 @@ void justEqProcessor::applyStateXml (const juce::XmlElement& xml, bool snapDsp)
     for (auto* param : getParameters())
         if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (param))
             if (const auto child = apvts.state.getChildWithProperty ("id", rp->paramID); child.hasProperty ("value"))
-                if (const float norm = rp->convertTo0to1 ((float) child.getProperty ("value")); std::abs (rp->getValue() - norm) > 1.0e-6f)
+                if (const float norm = rp->convertTo0to1 ((float) child.getProperty ("value"));
+                    std::abs (rp->getValue() - norm) > 1.0e-6f)
                     rp->setValue (norm);
     suppressIntensityCallback.fetch_sub (1, std::memory_order_acq_rel);
 
@@ -1415,8 +1416,7 @@ void justEqProcessor::applyStateXml (const juce::XmlElement& xml, bool snapDsp)
 void justEqProcessor::updateLatency (bool always)
 {
     const int lat = justeq::EqEngine::latencyFor (readParams(), currentSampleRate.load (std::memory_order_relaxed));
-    if (reportedLatency.exchange (lat, std::memory_order_relaxed) == lat && ! always)
-        return;
+    if (reportedLatency.exchange (lat, std::memory_order_relaxed) == lat && !always) return;
     if (juce::MessageManager::existsAndIsCurrentThread())
         setLatencySamples (lat);
     else
@@ -1453,77 +1453,101 @@ const std::vector<FactoryPreset>& factoryPresets()
 {
     using S = justeq::BandShape;
     using St = justeq::BandStereo;
-    static const std::vector<FactoryPreset> presets {
+    static const std::vector<FactoryPreset> presets{
         { "Init", false, {} },
-        { "Vocal Presence", false, {
-            { S::LowCut,    90.0f,   0.0f, 0.71f, 2 },
-            { S::Bell,      280.0f, -1.5f, 2.0f,  1, St::Stereo, -2.5f },
-            { S::Bell,      3200.0f, 2.5f, 1.1f,  1 },
-            { S::Bell,      6800.0f, 0.0f, 3.5f,  1, St::Stereo, -3.5f },
-            { S::HighShelf, 10000.0f, 2.0f, 0.71f, 1 },
-        } },
-        { "Vocal De-Harsh", false, {
-            { S::LowCut,    85.0f,   0.0f, 0.71f, 1 },
-            { S::Bell,      2800.0f, -0.5f, 3.5f, 1, St::Stereo, -4.0f },
-            { S::Bell,      6500.0f,  0.0f, 4.0f, 1, St::Stereo, -4.5f },
-        } },
-        { "Bass Tight", false, {
-            { S::LowCut,    32.0f,   0.0f, 0.71f, 3 },
-            { S::LowCut,    120.0f,  0.0f, 0.71f, 1, St::Side },
-            { S::LowShelf,  65.0f,   2.0f, 0.71f, 1 },
-            { S::Bell,      220.0f, -1.5f, 1.8f,  1, St::Stereo, -2.5f },
-            { S::Bell,      900.0f,  2.0f, 1.4f,  1 },
-        } },
-        { "Drum Punch", false, {
-            { S::LowCut,    30.0f,   0.0f, 0.71f, 1 },
-            { S::LowShelf,  60.0f,   2.0f, 0.71f, 1 },
-            { S::Bell,      380.0f, -2.5f, 2.0f,  1 },
-            { S::Bell,      3500.0f, 2.0f, 1.2f,  1 },
-            { S::HighShelf, 10000.0f, 1.5f, 0.71f, 1 },
-        } },
-        { "Acoustic Clarity", false, {
-            { S::LowCut,    80.0f,   0.0f, 0.71f, 2 },
-            { S::Bell,      180.0f, -1.5f, 2.2f,  1, St::Stereo, -3.0f },
-            { S::Bell,      450.0f, -1.5f, 1.5f,  1 },
-            { S::HighShelf, 8000.0f, 2.5f, 0.71f, 1 },
-        } },
-        { "Mastering Smile", true, {
-            { S::LowCut,    26.0f,   0.0f, 0.71f, 2 },
-            { S::LowCut,    100.0f,  0.0f, 0.71f, 1, St::Side },
-            { S::LowShelf,  70.0f,   1.2f, 0.71f, 1 },
-            { S::Bell,      280.0f, -0.8f, 1.4f,  1 },
-            { S::HighShelf, 9000.0f, 1.4f, 0.71f, 1, St::Side },
-        } },
-        { "Mid/Side Air", true, {
-            { S::LowCut,    130.0f,  0.0f, 0.71f, 1, St::Side },
-            { S::Bell,      100.0f,  1.5f, 1.2f,  1, St::Mid },
-            { S::Bell,      2500.0f, 1.2f, 1.5f,  1, St::Mid },
-            { S::HighShelf, 7500.0f, 2.5f, 0.71f, 1, St::Side },
-        } },
-        { "Mud Cleaner", false, {
-            { S::LowCut,    60.0f,   0.0f, 0.71f, 1 },
-            { S::Bell,      220.0f, -1.0f, 2.2f,  1, St::Stereo, -3.5f },
-            { S::Bell,      420.0f, -0.5f, 2.5f,  1, St::Stereo, -2.5f },
-        } },
-        { "De-Esser Band", false, {
-            { S::Bell,      6500.0f, 0.0f, 4.0f,  1, St::Stereo, -6.0f },
-        } },
-        { "Radio Voice", false, {
-            { S::LowCut,    110.0f,  0.0f, 0.71f, 3 },
-            { S::Bell,      160.0f,  2.5f, 1.2f,  1 },
-            { S::Bell,      500.0f, -2.5f, 1.8f,  1 },
-            { S::Bell,      3500.0f, 3.5f, 1.3f,  1 },
-            { S::HighCut,   12000.0f, 0.0f, 0.71f, 1 },
-        } },
-        { "Sidechain Unmask", false, {
-            { S::Bell,      300.0f,  0.0f, 1.6f,  1, St::Stereo, -3.5f, true },
-            { S::Bell,      1500.0f, 0.0f, 2.0f,  1, St::Stereo, -4.5f, true },
-            { S::Bell,      3500.0f, 0.0f, 2.2f,  1, St::Stereo, -4.0f, true },
-        } },
-        { "Spectral Resonance Tamer", false, {
-            { S::LowCut,    70.0f,   0.0f, 0.71f, 1 },
-            { S::Bell,      2500.0f, 0.0f, 0.5f,  1, St::Stereo, -6.0f, false, true },
-        } },
+        { "Vocal Presence",
+          false,
+          {
+              { S::LowCut, 90.0f, 0.0f, 0.71f, 2 },
+              { S::Bell, 280.0f, -1.5f, 2.0f, 1, St::Stereo, -2.5f },
+              { S::Bell, 3200.0f, 2.5f, 1.1f, 1 },
+              { S::Bell, 6800.0f, 0.0f, 3.5f, 1, St::Stereo, -3.5f },
+              { S::HighShelf, 10000.0f, 2.0f, 0.71f, 1 },
+          } },
+        { "Vocal De-Harsh",
+          false,
+          {
+              { S::LowCut, 85.0f, 0.0f, 0.71f, 1 },
+              { S::Bell, 2800.0f, -0.5f, 3.5f, 1, St::Stereo, -4.0f },
+              { S::Bell, 6500.0f, 0.0f, 4.0f, 1, St::Stereo, -4.5f },
+          } },
+        { "Bass Tight",
+          false,
+          {
+              { S::LowCut, 32.0f, 0.0f, 0.71f, 3 },
+              { S::LowCut, 120.0f, 0.0f, 0.71f, 1, St::Side },
+              { S::LowShelf, 65.0f, 2.0f, 0.71f, 1 },
+              { S::Bell, 220.0f, -1.5f, 1.8f, 1, St::Stereo, -2.5f },
+              { S::Bell, 900.0f, 2.0f, 1.4f, 1 },
+          } },
+        { "Drum Punch",
+          false,
+          {
+              { S::LowCut, 30.0f, 0.0f, 0.71f, 1 },
+              { S::LowShelf, 60.0f, 2.0f, 0.71f, 1 },
+              { S::Bell, 380.0f, -2.5f, 2.0f, 1 },
+              { S::Bell, 3500.0f, 2.0f, 1.2f, 1 },
+              { S::HighShelf, 10000.0f, 1.5f, 0.71f, 1 },
+          } },
+        { "Acoustic Clarity",
+          false,
+          {
+              { S::LowCut, 80.0f, 0.0f, 0.71f, 2 },
+              { S::Bell, 180.0f, -1.5f, 2.2f, 1, St::Stereo, -3.0f },
+              { S::Bell, 450.0f, -1.5f, 1.5f, 1 },
+              { S::HighShelf, 8000.0f, 2.5f, 0.71f, 1 },
+          } },
+        { "Mastering Smile",
+          true,
+          {
+              { S::LowCut, 26.0f, 0.0f, 0.71f, 2 },
+              { S::LowCut, 100.0f, 0.0f, 0.71f, 1, St::Side },
+              { S::LowShelf, 70.0f, 1.2f, 0.71f, 1 },
+              { S::Bell, 280.0f, -0.8f, 1.4f, 1 },
+              { S::HighShelf, 9000.0f, 1.4f, 0.71f, 1, St::Side },
+          } },
+        { "Mid/Side Air",
+          true,
+          {
+              { S::LowCut, 130.0f, 0.0f, 0.71f, 1, St::Side },
+              { S::Bell, 100.0f, 1.5f, 1.2f, 1, St::Mid },
+              { S::Bell, 2500.0f, 1.2f, 1.5f, 1, St::Mid },
+              { S::HighShelf, 7500.0f, 2.5f, 0.71f, 1, St::Side },
+          } },
+        { "Mud Cleaner",
+          false,
+          {
+              { S::LowCut, 60.0f, 0.0f, 0.71f, 1 },
+              { S::Bell, 220.0f, -1.0f, 2.2f, 1, St::Stereo, -3.5f },
+              { S::Bell, 420.0f, -0.5f, 2.5f, 1, St::Stereo, -2.5f },
+          } },
+        { "De-Esser Band",
+          false,
+          {
+              { S::Bell, 6500.0f, 0.0f, 4.0f, 1, St::Stereo, -6.0f },
+          } },
+        { "Radio Voice",
+          false,
+          {
+              { S::LowCut, 110.0f, 0.0f, 0.71f, 3 },
+              { S::Bell, 160.0f, 2.5f, 1.2f, 1 },
+              { S::Bell, 500.0f, -2.5f, 1.8f, 1 },
+              { S::Bell, 3500.0f, 3.5f, 1.3f, 1 },
+              { S::HighCut, 12000.0f, 0.0f, 0.71f, 1 },
+          } },
+        { "Sidechain Unmask",
+          false,
+          {
+              { S::Bell, 300.0f, 0.0f, 1.6f, 1, St::Stereo, -3.5f, true },
+              { S::Bell, 1500.0f, 0.0f, 2.0f, 1, St::Stereo, -4.5f, true },
+              { S::Bell, 3500.0f, 0.0f, 2.2f, 1, St::Stereo, -4.0f, true },
+          } },
+        { "Spectral Resonance Tamer",
+          false,
+          {
+              { S::LowCut, 70.0f, 0.0f, 0.71f, 1 },
+              { S::Bell, 2500.0f, 0.0f, 0.5f, 1, St::Stereo, -6.0f, false, true },
+          } },
     };
     return presets;
 }
@@ -1534,33 +1558,29 @@ int justEqProcessor::getNumPrograms() { return (int) factoryPresets().size(); }
 const juce::String justEqProcessor::getProgramName (int index)
 {
     const auto& ps = factoryPresets();
-    return juce::isPositiveAndBelow (index, (int) ps.size()) ? juce::String (ps[(std::size_t) index].name) : juce::String();
+    return juce::isPositiveAndBelow (index, (int) ps.size()) ? juce::String (ps[(std::size_t) index].name)
+                                                             : juce::String();
 }
 
 void justEqProcessor::setCurrentProgram (int index)
 {
     const auto& ps = factoryPresets();
-    if (! juce::isPositiveAndBelow (index, (int) ps.size()) || index == currentProgram)
-        return;
+    if (!juce::isPositiveAndBelow (index, (int) ps.size()) || index == currentProgram) return;
     selectFactoryPreset (index, false);
 }
 
-void justEqProcessor::selectFactoryPreset (int index)
-{
-    selectFactoryPreset (index, true);
-}
+void justEqProcessor::selectFactoryPreset (int index) { selectFactoryPreset (index, true); }
 
 void justEqProcessor::selectFactoryPreset (int index, bool notifyHostProgram)
 {
     const auto& ps = factoryPresets();
-    if (! juce::isPositiveAndBelow (index, (int) ps.size()))
-        return;
+    if (!juce::isPositiveAndBelow (index, (int) ps.size())) return;
     cancelLearnInternal();
     currentProgram = index;
     soloBandIndex.store (-1, std::memory_order_relaxed);
 
     const auto& pr = ps[(std::size_t) index];
-    std::array<justeq::BandParams, justeq::kMaxBands> bands {};
+    std::array<justeq::BandParams, justeq::kMaxBands> bands{};
     for (std::size_t i = 0; i < pr.bands.size() && i < justeq::kMaxBands; ++i)
     {
         auto& d = bands[i];
@@ -1581,7 +1601,8 @@ void justEqProcessor::selectFactoryPreset (int index, bool notifyHostProgram)
     hasLearned.store (false, std::memory_order_release);
     suppressIntensityCallback.fetch_add (1, std::memory_order_acq_rel);
     applyBandsToHost (bands, true, "Load Preset");
-    auto setGlobal = [this] (const char* id, float plain) {
+    auto setGlobal = [this] (const char* id, float plain)
+    {
         if (auto* p = apvts.getParameter (id))
         {
             p->beginChangeGesture();
@@ -1603,8 +1624,7 @@ void justEqProcessor::selectFactoryPreset (int index, bool notifyHostProgram)
         lastSummary.clear();
         lastExplanation.clear();
     }
-    if (notifyHostProgram)
-        updateHostDisplay (ChangeDetails().withProgramChanged (true));
+    if (notifyHostProgram) updateHostDisplay (ChangeDetails().withProgramChanged (true));
     sendChangeMessage();
 }
 
@@ -1616,10 +1636,8 @@ juce::File justEqProcessor::userPresetFolder()
 
 bool justEqProcessor::saveUserPreset (const juce::File& file)
 {
-    if (! file.getParentDirectory().createDirectory())
-        return false;
-    if (! createStateXml()->writeTo (file))
-        return false;
+    if (!file.getParentDirectory().createDirectory()) return false;
+    if (!createStateXml()->writeTo (file)) return false;
     currentProgram = -1;
     {
         const juce::ScopedLock sl (stateLock);
@@ -1632,11 +1650,9 @@ bool justEqProcessor::saveUserPreset (const juce::File& file)
 bool justEqProcessor::loadUserPreset (const juce::File& file)
 {
     const auto xml = juce::XmlDocument::parse (file);
-    if (xml == nullptr || ! xml->hasTagName (apvts.state.getType()))
-        return false;
+    if (xml == nullptr || !xml->hasTagName (apvts.state.getType())) return false;
     const auto tree = juce::ValueTree::fromXml (*xml);
-    if (! tree.isValid())
-        return false;
+    if (!tree.isValid()) return false;
     cancelLearnInternal();
     soloBandIndex.store (-1, std::memory_order_relaxed);
     applyTreeUndoable (tree, "Load User Preset", false);
@@ -1649,12 +1665,6 @@ bool justEqProcessor::loadUserPreset (const juce::File& file)
     return true;
 }
 
-juce::AudioProcessorEditor* justEqProcessor::createEditor()
-{
-    return new justEqEditor (*this);
-}
+juce::AudioProcessorEditor* justEqProcessor::createEditor() { return new justEqEditor (*this); }
 
-juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
-{
-    return new justEqProcessor();
-}
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new justEqProcessor(); }
