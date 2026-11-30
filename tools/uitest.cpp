@@ -40,6 +40,14 @@ void pumpMs (int ms)
     juce::MessageManager::getInstance()->runDispatchLoopUntil (ms);
 }
 
+// UI state follows the editor's timers; slow CI runners need longer than a fixed pump
+bool waitFor (const std::function<bool()>& ready, int timeoutMs = 2000)
+{
+    for (int w = 0; ! ready() && w < timeoutMs; w += 20)
+        pumpMs (20);
+    return ready();
+}
+
 template <typename T>
 T* findChild (juce::Component& parent, const std::function<bool (T&)>& pred = {})
 {
@@ -155,6 +163,7 @@ int main (int argc, char** argv)
     findButton (*editor, "page Output")->triggerClick();
     pumpMs (40);
     auto* phaseMenu = findMenu (*editor, "phase_mode");
+    waitFor ([&] { return phaseMenu != nullptr && phaseMenu->isVisible(); });
     check (phaseMenu != nullptr && phaseMenu->isVisible(), "Phase menu visible on Output page");
     phaseMenu->select (1); // Natural Phase
     pumpMs (50);
@@ -165,9 +174,7 @@ int main (int argc, char** argv)
     check (proc->getLatencySamples() == justeq::LinearPhaseFir::latencyFor (48000.0),
            "Linear Phase reports " + juce::String (proc->getLatencySamples()) + "-sample PDC");
     auto* resMenu = findMenu (*editor, "linear_res");
-    // Visibility follows the editor's telemetry timer; give slow CI runners time for it to tick
-    for (int w = 0; resMenu != nullptr && ! resMenu->isVisible() && w < 2000; w += 20)
-        pumpMs (20);
+    waitFor ([&] { return resMenu != nullptr && resMenu->isVisible(); });
     check (resMenu != nullptr && resMenu->isVisible(), "Resolution menu appears in Linear Phase");
     resMenu->select (0);
     pumpMs (60);
@@ -176,6 +183,7 @@ int main (int argc, char** argv)
     resMenu->select (1);
     pumpMs (60);
     auto* characterMenu = findMenu (*editor, "character");
+    waitFor ([&] { return characterMenu != nullptr && characterMenu->isVisible(); });
     check (characterMenu != nullptr && characterMenu->isVisible(), "Character menu visible on Output page");
     characterMenu->select (2);
     pumpMs (40);
@@ -359,7 +367,9 @@ int main (int argc, char** argv)
         editor->selectBand (sb);
         editor->showPage (justEqEditor::Page::Band);
         pumpMs (40);
-        auto* spectralToggle = findButton (*editor, "Spectral");
+        juce::Button* spectralToggle = nullptr;
+        waitFor ([&] { spectralToggle = findButton (*editor, "Spectral");
+                       return spectralToggle != nullptr && spectralToggle->isVisible() && spectralToggle->isEnabled(); });
         check (spectralToggle != nullptr && spectralToggle->isVisible() && spectralToggle->isEnabled(), "Spectral toggle on the Band page");
         spectralToggle->triggerClick();
         pumpMs (60);
@@ -546,6 +556,7 @@ int main (int argc, char** argv)
                 clash1250 = justeq::AiEngine::maskingCarve (justeq::AiEngine::profileFromBandDb (mix.selfBandDb),
                                                             justeq::AiEngine::profileFromBandDb (peer.bandDb))[18];
         auto* mixView = findChild<justeq::ui::MixView> (*padsEd);
+        waitFor ([&] { return mixView != nullptr && mixView->isVisible(); });
         check (mixView != nullptr && mixView->isVisible() && mix.selfActive && clash1250 > 3.0f,
                "Mix page lists Lead Vox with a 1.25 kHz collision (score " + juce::String (clash1250, 1) + ")");
         snapshot (*padsEd, outDir.getChildFile ("10-mix-page.png"));
