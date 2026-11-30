@@ -247,8 +247,16 @@ int main (int argc, char** argv)
     learnBtn->triggerClick();
     pumpMs (60);
     int blocksFed = 0;
-    while (proc->isLearning() && proc->getTelemetry().learnProgress < 1.0f && blocksFed < 2000)
+    for (int stallMs = 0; proc->isLearning() && proc->getTelemetry().learnProgress < 1.0f && blocksFed < 2000 && stallMs < 10000;)
     {
+        // Feeding is faster than real time; let the learn worker catch up so slow CI runners don't overshoot 15 s
+        if (blocksFed * 512.0 / 48000.0 - proc->getTelemetry().learnProgress * 15.0 > 0.3)
+        {
+            pumpMs (10);
+            stallMs += 10;
+            continue;
+        }
+        stallMs = 0;
         synth.fillBlock (block.getWritePointer (0), block.getWritePointer (1), 512);
         proc->processBlock (block, midi);
         if (++blocksFed % 16 == 0) pumpMs (10);
