@@ -165,6 +165,9 @@ int main (int argc, char** argv)
     check (proc->getLatencySamples() == justeq::LinearPhaseFir::latencyFor (48000.0),
            "Linear Phase reports " + juce::String (proc->getLatencySamples()) + "-sample PDC");
     auto* resMenu = findMenu (*editor, "linear_res");
+    // Visibility follows the editor's telemetry timer; give slow CI runners time for it to tick
+    for (int w = 0; resMenu != nullptr && ! resMenu->isVisible() && w < 2000; w += 20)
+        pumpMs (20);
     check (resMenu != nullptr && resMenu->isVisible(), "Resolution menu appears in Linear Phase");
     resMenu->select (0);
     pumpMs (60);
