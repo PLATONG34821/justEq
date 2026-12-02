@@ -15,6 +15,7 @@ on:
 env:
   RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
   JUSTEQ_NO_UPDATE_CHECK: 1 # tests and validators open the editor; no network from CI
+  JUSTEQ_DATA_DIR: ${{ github.workspace }}/build/test-data
   HAS_SIGNING: ${{ secrets.MACOS_CERT_P12 != '' }}
 
 jobs:

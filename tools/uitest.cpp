@@ -8,6 +8,7 @@
 // - Linear Phase & Spectral-band PDC, Analog Character, multi-instance spectrum sharing & Smart Unmask vs an instance
 #include "../src/plugin/PluginEditor.h"
 #include "../src/plugin/PluginProcessor.h"
+#include "../src/io/SupportPaths.h"
 
 #include "Check.h"
 #include <cmath>
@@ -348,7 +349,11 @@ int main (int argc, char** argv)
                proc2->getTelemetry().params.bands[0].shape == justeq::BandShape::LowCut,
            "DAW state save/reload restores bands, shapes, and preset name");
 
-    const auto userPreset = outDir.getChildFile ("uitest.jeqpreset");
+    const auto isolatedRoot = justeq::paths::dataOverride();
+    const auto userPreset = (isolatedRoot == juce::File() ? outDir : proc->userPresetFolder())
+                                .getChildFile ("uitest.jeqpreset");
+    if (isolatedRoot != juce::File())
+        check (userPreset.isAChildOf (isolatedRoot), "Default user presets stay inside JUSTEQ_DATA_DIR");
     check (proc->saveUserPreset (userPreset), "User preset saved to " + userPreset.getFileName());
     proc->selectFactoryPreset (0); // Init
     pumpMs (40);

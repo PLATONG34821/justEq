@@ -1,4 +1,5 @@
 #include "PluginProcessor.h"
+#include "../io/SupportPaths.h"
 #include "PluginEditor.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -1630,8 +1631,7 @@ void justEqProcessor::selectFactoryPreset (int index, bool notifyHostProgram)
 
 juce::File justEqProcessor::userPresetFolder()
 {
-    return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-        .getChildFile ("Audio/Presets/justEq");
+    return justeq::paths::presets();
 }
 
 bool justEqProcessor::saveUserPreset (const juce::File& file)
