@@ -1,3 +1,4 @@
+#include "ui/PresetMenu.h"
 #include "PluginEditor.h"
 
 #include <algorithm>
@@ -555,57 +556,8 @@ void justEqEditor::showPresetMenu()
     for (int i = 0; i < proc.getNumPrograms(); ++i)
         menu.addItem (1 + i, proc.getProgramName (i), true, proc.getProgramName (i) == proc.presetName());
 
-    const auto folder = justEqProcessor::userPresetFolder();
-    auto userFiles = folder.findChildFiles (juce::File::findFiles, false, "*.jeqpreset");
-    userFiles.sort();
-    menu.addSeparator();
-    menu.addSectionHeader ("Yours");
-    for (int i = 0; i < userFiles.size(); ++i)
-        menu.addItem (1000 + i, userFiles[i].getFileNameWithoutExtension(), true,
-                      userFiles[i].getFileNameWithoutExtension() == proc.presetName());
-    menu.addItem (900, "Save Preset...");
-    menu.addItem (901, "Show Preset Folder", folder.isDirectory());
-
-    juce::Component::SafePointer<justEqEditor> safe (this);
-    menu.showMenuAsync (
-        juce::PopupMenu::Options().withTargetComponent (&presetButton),
-        [safe, userFiles, folder] (int result)
-        {
-            if (safe == nullptr) return;
-            if (result >= 1 && result <= safe->proc.getNumPrograms())
-            {
-                safe->proc.selectFactoryPreset (result - 1);
-            }
-            else if (result >= 1000 && result - 1000 < userFiles.size())
-            {
-                if (!safe->proc.loadUserPreset (userFiles[result - 1000]))
-                    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "justEq",
-                                                            "Could not load that preset file.");
-            }
-            else if (result == 900)
-            {
-                folder.createDirectory();
-                safe->presetChooser = std::make_unique<juce::FileChooser> (
-                    "Save justEq preset", folder.getChildFile ("My EQ.jeqpreset"), "*.jeqpreset");
-                safe->presetChooser->launchAsync (
-                    juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting,
-                    [safe] (const juce::FileChooser& fc)
-                    {
-                        if (safe == nullptr) return;
-                        const auto file = fc.getResult();
-                        if (file != juce::File() && !safe->proc.saveUserPreset (file.withFileExtension ("jeqpreset")))
-                            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "justEq",
-                                                                    "Could not save the preset file.");
-                        safe->refreshControls();
-                    });
-            }
-            else if (result == 901)
-            {
-                folder.revealToUser();
-            }
-            safe->ensureValidSelection();
-            safe->refreshControls();
-        });
+    justeq::ui::showPresetMenu (std::move (menu), *this, presetButton, proc, presetChooser,
+        "jeqpreset", "My EQ.jeqpreset", [this] { ensureValidSelection(); refreshControls(); });
 }
 
 void justEqEditor::resized()

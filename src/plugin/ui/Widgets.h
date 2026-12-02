@@ -1,3 +1,4 @@
+#include "TabButton.h"
 #pragma once
 
 #include "Theme.h"
@@ -10,27 +11,7 @@
 
 namespace justeq::ui
 {
-class TabButton final : public juce::Button
-{
-public:
-    explicit TabButton (const juce::String& name, juce::Colour dot = juce::Colours::transparentBlack)
-        : juce::Button (name), dotColour (dot)
-    {
-    }
 
-    void setDotColour (juce::Colour c)
-    {
-        if (dotColour != c)
-        {
-            dotColour = c;
-            repaint();
-        }
-    }
-    void paintButton (juce::Graphics&, bool over, bool down) override;
-
-private:
-    juce::Colour dotColour;
-};
 
 /** Continuous parameter ring knob (rebindable so Band controls follow the selected EQ band).
     Drag up/down (Shift = fine), wheel to nudge, double-click ring to reset, double-click value to type. */

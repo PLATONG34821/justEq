@@ -1,3 +1,4 @@
+#include "StateParameters.h"
 #include "PluginProcessor.h"
 #include "../io/SupportPaths.h"
 #include "PluginEditor.h"
@@ -1379,30 +1380,14 @@ void justEqProcessor::applyStateXml (const juce::XmlElement& xml, bool snapDsp)
     soloBandIndex.store (-1, std::memory_order_relaxed);
 
     auto tree = juce::ValueTree::fromXml (xml);
-    // Sanitize all saved parameter floats before handing to APVTS
-    for (auto* param : getParameters())
-        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (param))
-            if (auto child = tree.getChildWithProperty ("id", rp->paramID); child.hasProperty ("value"))
-            {
-                const float raw = (float) child.getProperty ("value");
-                const float clean = std::isfinite (raw) ? rp->getNormalisableRange().snapToLegalValue (raw)
-                                                        : rp->convertFrom0to1 (rp->getDefaultValue());
-                child.setProperty ("value", clean, nullptr);
-            }
-
+    justeq::sanitizeStateParameters (*this, tree);
     suppressIntensityCallback.fetch_add (1, std::memory_order_acq_rel);
     {
         const juce::ScopedLock sl (stateLock);
         restoreLearnedFromTree (tree, false);
     }
     apvts.replaceState (tree);
-    // Push exact snapped normalized values directly (without triggering un-gestured host automation events)
-    for (auto* param : getParameters())
-        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (param))
-            if (const auto child = apvts.state.getChildWithProperty ("id", rp->paramID); child.hasProperty ("value"))
-                if (const float norm = rp->convertTo0to1 ((float) child.getProperty ("value"));
-                    std::abs (rp->getValue() - norm) > 1.0e-6f)
-                    rp->setValue (norm);
+    justeq::restoreStateParameters (*this, apvts.state);
     suppressIntensityCallback.fetch_sub (1, std::memory_order_acq_rel);
 
     if (snapDsp)

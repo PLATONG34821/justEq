@@ -1,3 +1,6 @@
+#include "UiTest.h"
+#include "StateChecks.h"
+using namespace justtest;
 // justeq_uitest <output_folder>: drives the real justEq processor & editor without a DAW.
 // Renders Retina PNG screenshots and verifies:
 // - Editor geometry (940 x 580), Zero Latency (0 smp) & Natural Phase (23 smp) PDC
@@ -21,37 +24,16 @@
 namespace
 {
 
-void snapshot (juce::Component& c, const juce::File& f)
-{
-    auto img = c.createComponentSnapshot (c.getLocalBounds(), true, 2.0f);
-    f.deleteFile();
-    juce::FileOutputStream out (f);
-    juce::PNGImageFormat().writeImageToStream (img, out);
-    std::printf ("  snapshot %s\n", f.getFullPathName().toRawUTF8());
-}
 
-void pumpMs (int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil (ms); }
+
+
 
 // UI state follows the editor's timers; slow CI runners need longer than a fixed pump
-bool waitFor (const std::function<bool()>& ready, int timeoutMs = 2000)
-{
-    for (int w = 0; !ready() && w < timeoutMs; w += 20)
-        pumpMs (20);
-    return ready();
-}
 
-template <typename T>
-T* findChild (juce::Component& parent, const std::function<bool (T&)>& pred = {})
-{
-    for (auto* c : parent.getChildren())
-        if (auto* t = dynamic_cast<T*> (c); t != nullptr && (!pred || pred (*t))) return t;
-    return nullptr;
-}
 
-juce::Button* findButton (juce::Component& parent, const juce::String& name)
-{
-    return findChild<juce::Button> (parent, [&] (juce::Button& b) { return b.getName() == name; });
-}
+
+
+
 
 justeq::ui::ChoiceMenu* findMenu (juce::Component& parent, const juce::String& paramId)
 {
@@ -142,6 +124,8 @@ int main (int argc, char** argv)
 
     auto proc = std::make_unique<justEqProcessor>();
     proc->prepareToPlay (48000.0, 512);
+    checkStateSanitation (*proc, "output_gain");
+
     std::unique_ptr<justEqEditor> editor (dynamic_cast<justEqEditor*> (proc->createEditor()));
 
     std::printf ("1. Editor Geometry, Pages & Natural Phase PDC\n");

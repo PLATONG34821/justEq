@@ -1,3 +1,4 @@
+#include "AnalyzerChecks.h"
 // justeq_selftest: deterministic verification of justEq's DSP & AI core:
 // - Double-precision Cytomic TPT SVF across all 9 shapes and 6..48 dB/oct slopes
 // - Zero Latency vs Natural Phase (2x linear-phase OS, exact 23-sample PDC, >100 dB SNR, anti-cramping)
@@ -80,6 +81,8 @@ double toneAmp (const std::vector<float>& x, std::size_t a, std::size_t b, doubl
 
 int main()
 {
+    checkAnalyzerRecovery<justeq::FeatureAnalyzer>();
+
     constexpr double sr = 48000.0;
 
     std::printf ("1. TPT SVF Filter Shapes, Slopes & Analytical Response Match\n");
