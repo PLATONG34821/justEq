@@ -42,7 +42,7 @@ The unmodified Eigen source is available at @JUSTEQ_EIGEN_SOURCE_URL@.
 See COPYING.MPL2 and the accompanying third-party notices.
 ]=] @ONLY)
 
-# ---------------------------------------------------------------- core: real-time DSP + analyzer + AI (no JUCE)
+# ---------------------------------------------------------------- core: real-time DSP + analyzer + AI
 add_library(justeq_core STATIC
     src/core/EqEngine.cpp
     src/core/FeatureAnalyzer.cpp
@@ -51,6 +51,9 @@ add_library(justeq_core STATIC
     src/core/LinearPhase.cpp
     src/core/SpectralDynamics.cpp)
 target_include_directories(justeq_core PUBLIC src/core)
+target_include_directories(justeq_core SYSTEM PRIVATE "$<TARGET_PROPERTY:juce::juce_dsp,INTERFACE_INCLUDE_DIRECTORIES>")
+target_compile_definitions(justeq_core PRIVATE "$<TARGET_PROPERTY:juce::juce_core,INTERFACE_COMPILE_DEFINITIONS>")
+target_link_libraries(justeq_core INTERFACE juce::juce_dsp)
 target_include_directories(justeq_core SYSTEM PRIVATE "${eigen_SOURCE_DIR}")
 target_compile_definitions(justeq_core PRIVATE EIGEN_MPL2_ONLY)
 find_package(Threads REQUIRED)
@@ -154,6 +157,7 @@ endif()
 # ---------------------------------------------------------------- developer tests & dataset target generator
 add_executable(justeq_selftest tools/selftest.cpp)
 target_link_libraries(justeq_selftest PRIVATE justeq_core)
+target_compile_definitions(justeq_selftest PRIVATE JUCE_USE_CURL=0)
 if(NOT MSVC)
     target_compile_options(justeq_selftest PRIVATE -Wall -Wextra)
 endif()

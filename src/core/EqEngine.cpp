@@ -339,12 +339,8 @@ void EqEngine::prepare (double sampleRate, bool allowLinearPhase)
     spectral.setParams (target);
     spectralWasUsed = SpectralDynamics::isUsed (target);
     maxLatency += spectral.latency();
-    int dryLen = 64;
-    while (dryLen < maxLatency + 1)
-        dryLen <<= 1;
-    dryDelayL.assign ((std::size_t) dryLen, 0.0);
-    dryDelayR.assign ((std::size_t) dryLen, 0.0);
-    dryDelayMask = dryLen - 1;
+    dryDelay.setMaximumDelayInSamples (maxLatency);
+    dryDelay.prepare ({ sr, 1, 2 });
     reset();
 }
 
@@ -410,9 +406,7 @@ void EqEngine::reset()
     natScDelayL.fill (0.0);
     natScDelayR.fill (0.0);
     natScWrite = 0;
-    std::fill (dryDelayL.begin(), dryDelayL.end(), 0.0);
-    std::fill (dryDelayR.begin(), dryDelayR.end(), 0.0);
-    dryDelayWrite = 0;
+    dryDelay.reset();
     std::fill (firDelay.begin(), firDelay.end(), 0.0);
     firDelayWrite = 0;
     firSatX1[0] = firSatX1[1] = 0.0;
@@ -487,9 +481,7 @@ void EqEngine::setParams (const EqParams& p, bool snap)
         natScDelayL.fill (0.0);
         natScDelayR.fill (0.0);
         natScWrite = 0;
-        std::fill (dryDelayL.begin(), dryDelayL.end(), 0.0);
-        std::fill (dryDelayR.begin(), dryDelayR.end(), 0.0);
-        dryDelayWrite = 0;
+        dryDelay.reset();
         std::fill (firDelay.begin(), firDelay.end(), 0.0);
         if (firAvailable) fir.reset();
         for (auto& b : bands)
@@ -504,8 +496,7 @@ void EqEngine::setParams (const EqParams& p, bool snap)
         natScDelayL.fill (0.0);
         natScDelayR.fill (0.0);
         natScWrite = 0;
-        std::fill (dryDelayL.begin(), dryDelayL.end(), 0.0);
-        std::fill (dryDelayR.begin(), dryDelayR.end(), 0.0);
+        dryDelay.reset();
     }
 
     if (snap)
@@ -517,8 +508,7 @@ void EqEngine::setParams (const EqParams& p, bool snap)
     if (target.phaseMode == PhaseMode::LinearPhase && firAvailable && target.linearRes != firRequested.linearRes)
     {
         fir.setResolution (target.linearRes); // new length = new latency: start the delay lines clean
-        std::fill (dryDelayL.begin(), dryDelayL.end(), 0.0);
-        std::fill (dryDelayR.begin(), dryDelayR.end(), 0.0);
+        dryDelay.reset();
         std::fill (firDelay.begin(), firDelay.end(), 0.0);
     }
     if (target.phaseMode == PhaseMode::LinearPhase && (firDirty || firChanged (target, firRequested)))
@@ -808,6 +798,7 @@ BlockMeters EqEngine::process (float* left, float* right, std::size_t numSamples
     const bool linearPhase = (target.phaseMode == PhaseMode::LinearPhase);
     const double eqRate = naturalPhase ? (2.0 * sr) : sr;
     const int delaySamp = latencySamples();
+    dryDelay.setDelay (delaySamp);
     const int firLat = linearPhase ? fir.latency() : 0;
     bool lpHasGainBand = false, lpHasCutBand = false;
     if (linearPhase && target.character != Character::Clean)
@@ -930,12 +921,10 @@ BlockMeters EqEngine::process (float* left, float* right, std::size_t numSamples
         double alignedRawL = rawL, alignedRawR = rawR;
         if (delaySamp > 0)
         {
-            dryDelayL[(std::size_t) dryDelayWrite] = rawL;
-            dryDelayR[(std::size_t) dryDelayWrite] = rawR;
-            const int rPos = (dryDelayWrite - delaySamp) & dryDelayMask;
-            alignedRawL = dryDelayL[(std::size_t) rPos];
-            alignedRawR = dryDelayR[(std::size_t) rPos];
-            dryDelayWrite = (dryDelayWrite + 1) & dryDelayMask;
+            dryDelay.pushSample (0, rawL);
+            dryDelay.pushSample (1, rawR);
+            alignedRawL = dryDelay.popSample (0);
+            alignedRawR = dryDelay.popSample (1);
         }
         const double alignedInL = alignedRawL * inGainLin;
         const double alignedInR = alignedRawR * inGainLin;

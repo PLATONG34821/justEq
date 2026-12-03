@@ -1,5 +1,7 @@
 #pragma once
 
+#include <juce_dsp/juce_dsp.h>
+
 #include "LinearPhase.h"
 #include "Oversampler.h"
 #include "SpectralDynamics.h"
@@ -380,9 +382,7 @@ private:
     bool spectralWasUsed = false;
 
     // Delay alignment ring for unity bypass and Delta nulling in Natural / Linear Phase modes
-    std::vector<double> dryDelayL, dryDelayR;
-    int dryDelayMask = 63;
-    int dryDelayWrite = 0;
+    juce::dsp::DelayLine<double, juce::dsp::DelayLineInterpolationTypes::None> dryDelay;
 
     // Closed-loop BS.1770-4 Auto-Gain
     BiquadD kwInShelfL, kwInShelfR, kwInHpL, kwInHpR;
