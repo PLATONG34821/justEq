@@ -1,5 +1,12 @@
 cmake_minimum_required(VERSION 3.28)
 
+if(APPLE)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "Minimum macOS version")
+    if(NOT CMAKE_OSX_ARCHITECTURES)
+        set(CMAKE_OSX_ARCHITECTURES "arm64" CACHE STRING "Build architecture on Apple")
+    endif()
+endif()
+
 set(JUSTEQ_LANGUAGES C CXX)
 if(APPLE)
     list(APPEND JUSTEQ_LANGUAGES OBJC OBJCXX)

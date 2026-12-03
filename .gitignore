@@ -1,3 +1,4 @@
+# Shared by the just plug-ins: edit justAudio/shared/.gitignore, then run python3 shared/sync.py.
 # Build output
 /build/
 /cmake-build-*/
