@@ -631,21 +631,30 @@ std::array<float, kThirdOctBands> AiEngine::maskingCarve (const SpectralProfile&
 SpectralProfile AiEngine::profileFromBandDb (const std::array<float, kThirdOctBands>& absDb)
 {
     SpectralProfile p{};
-    double mean = 0.0;
-    int count = 0;
+    double coreMean = 0.0, fallbackMean = 0.0;
+    int coreCount = 0, fallbackCount = 0;
+    float maxBandDb = -120.0f;
     for (std::size_t b = 0; b < kThirdOctBands; ++b)
     {
-        p.bandAbsDb[b] = absDb[b];
-        if (kThirdOctHz[b] >= 125.0f && kThirdOctHz[b] <= 8000.0f)
+        const float v = std::isfinite (absDb[b]) ? std::clamp (absDb[b], -120.0f, 24.0f) : -120.0f;
+        p.bandAbsDb[b] = v;
+        maxBandDb = std::max (maxBandDb, v);
+        if (kThirdOctHz[b] >= 125.0f && kThirdOctHz[b] <= 8000.0f && v > -90.0f)
         {
-            mean += absDb[b];
-            ++count;
+            coreMean += v;
+            ++coreCount;
+        }
+        if (v > -75.0f)
+        {
+            fallbackMean += v;
+            ++fallbackCount;
         }
     }
-    p.broadbandMeanDb = (float) (mean / std::max (1, count));
+    p.broadbandMeanDb = coreCount > 0 ? (float) (coreMean / (double) coreCount)
+                                      : (fallbackCount > 0 ? (float) (fallbackMean / (double) fallbackCount) : -70.0f);
     for (std::size_t b = 0; b < kThirdOctBands; ++b)
-        p.bandRelDb[b] = absDb[b] - p.broadbandMeanDb;
-    p.valid = p.broadbandMeanDb > -75.0f;
+        p.bandRelDb[b] = p.bandAbsDb[b] - p.broadbandMeanDb;
+    p.valid = maxBandDb > -75.0f;
     return p;
 }
 
