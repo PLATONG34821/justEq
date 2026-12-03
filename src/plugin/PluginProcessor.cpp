@@ -214,13 +214,30 @@ justEqProcessor::justEqProcessor()
     share = std::make_unique<justeq::InstanceShare>();
     undoManager.clearUndoHistory();
     startThread (juce::Thread::Priority::normal);
+    dispatchTimer = std::make_unique<DispatchTimer> (callbackGuard, [this] { handleDispatchTick(); });
 }
 
 justEqProcessor::~justEqProcessor()
 {
-    alive->store (false, std::memory_order_release);
+    std::unique_ptr<DispatchTimer> detachedTimer;
+    {
+        const std::lock_guard<std::mutex> lock (callbackGuard->mutex);
+        callbackGuard->alive = false;
+        detachedTimer = std::move (dispatchTimer);
+    }
+    if (detachedTimer != nullptr)
+    {
+        if (auto* mm = juce::MessageManager::getInstanceWithoutCreating(); mm != nullptr && mm->isThisTheMessageThread())
+            detachedTimer.reset();
+        else
+        {
+            justeq::pinPluginBinary();
+            auto* raw = detachedTimer.release();
+            if (!juce::MessageManager::callAsync ([raw] { delete raw; })) delete raw;
+        }
+    }
     stopWorker.store (true, std::memory_order_release);
-    cancelPendingUpdate();
+    refMatchCancel.store (true, std::memory_order_release);
     apvts.removeParameterListener ("intensity", this);
     apvts.removeParameterListener ("phase_mode", this);
     apvts.removeParameterListener ("tame", this);
@@ -228,7 +245,8 @@ justEqProcessor::~justEqProcessor()
     for (int i = 0; i < justeq::kMaxBands; ++i)
         for (const char* suffix : { "active", "shape", "dyn_spectral" })
             apvts.removeParameterListener (bandParamId (i, suffix), this);
-    stopThread (2000);
+    stopThread (5000);
+    if (refMatchThread.joinable()) refMatchThread.join();
 }
 
 bool justEqProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -249,21 +267,21 @@ bool justEqProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 
 void justEqProcessor::prepareToPlay (double sampleRate, int)
 {
-    const double prevSr = currentSampleRate.exchange (sampleRate, std::memory_order_relaxed);
-    if (std::fabs (sampleRate - prevSr) > 1.0) cancelLearnInternal();
+    const double safeSr = std::isfinite (sampleRate) ? std::clamp (sampleRate, 8000.0, 768000.0) : 48000.0;
+    const double prevSr = currentSampleRate.exchange (safeSr, std::memory_order_relaxed);
+    if (std::fabs (safeSr - prevSr) > 1.0) cancelLearnInternal();
     analyzerNeedsPrepare.store (true, std::memory_order_release);
-    eq.prepare (sampleRate);
-    eq.setParams (readParams(), true);
+    eq.prepare (safeSr);
+    const auto params = readParams();
+    eq.setParams (params, true);
+    if (params.phaseMode == justeq::PhaseMode::LinearPhase) eq.finishLinearPhaseDesign();
 
     const int lat = eq.latencySamples();
     reportedLatency.store (lat, std::memory_order_relaxed);
     if (juce::MessageManager::existsAndIsCurrentThread())
         setLatencySamples (lat);
     else
-    {
         latencyUpdatePending.store (true, std::memory_order_release);
-        triggerAsyncUpdate();
-    }
 }
 
 justeq::EqParams justEqProcessor::readParams() const
@@ -375,6 +393,8 @@ void justEqProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
     // 2. Process real-time double-precision EQ
     const bool snap = snapDspRequested.exchange (false, std::memory_order_acq_rel);
     eq.setParams (params, snap);
+    if (isNonRealtime() && params.phaseMode == justeq::PhaseMode::LinearPhase && !eq.isLinearPhaseSettled())
+        eq.finishLinearPhaseDesign();
     const auto m = eq.process (left, right, (std::size_t) n, extScL, extScR);
 
     // 3. Push post-EQ audio into spectrum ring and publish write pointer once
@@ -558,26 +578,34 @@ void justEqProcessor::redo()
 void justEqProcessor::applyTreeUndoable (const juce::ValueTree& tree, const juce::String& transactionName,
                                          bool keepLearnAudio)
 {
+    stateGeneration.fetch_add (1, std::memory_order_acq_rel);
+    refMatchCancel.store (true, std::memory_order_release);
+    refMatchGeneration.fetch_add (1, std::memory_order_acq_rel);
+
+    auto sanitized = tree.createCopy();
+    justeq::sanitizeStateParameters (*this, sanitized);
     undoManager.beginNewTransaction (transactionName);
     suppressIntensityCallback.fetch_add (1, std::memory_order_acq_rel);
     {
         const juce::ScopedLock sl (stateLock);
-        restoreLearnedFromTree (tree, keepLearnAudio);
+        restoreLearnedFromTree (sanitized, keepLearnAudio);
     }
     for (auto* param : getParameters())
         if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (param))
-            if (const auto child = tree.getChildWithProperty ("id", rp->paramID); child.hasProperty ("value"))
+        {
+            float raw = rp->convertFrom0to1 (rp->getDefaultValue());
+            if (const auto child = sanitized.getChildWithProperty ("id", rp->paramID);
+                child.hasType ("PARAM") && child.hasProperty ("value"))
+                raw = (float) child.getProperty ("value");
+            const float norm = juce::jlimit (0.0f, 1.0f,
+                                             rp->convertTo0to1 (rp->getNormalisableRange().snapToLegalValue (raw)));
+            if (!(std::abs (rp->getValue() - norm) <= 1.0e-6f))
             {
-                const float raw = (float) child.getProperty ("value");
-                if (!std::isfinite (raw)) continue;
-                const float norm = rp->convertTo0to1 (rp->getNormalisableRange().snapToLegalValue (raw));
-                if (std::abs (rp->getValue() - norm) > 1.0e-6f)
-                {
-                    rp->beginChangeGesture();
-                    rp->setValueNotifyingHost (norm);
-                    rp->endChangeGesture();
-                }
+                rp->beginChangeGesture();
+                rp->setValueNotifyingHost (norm);
+                rp->endChangeGesture();
             }
+        }
     (void) apvts.copyState();
     suppressIntensityCallback.fetch_sub (1, std::memory_order_acq_rel);
 }
@@ -673,40 +701,46 @@ void justEqProcessor::parameterChanged (const juce::String& parameterID, float)
 
     if (!hasLearned.load (std::memory_order_acquire)) return;
 
-    // Real-time safe: defer lock, explanation formatting, and host parameter writes to the message thread.
-    intensityUpdatePending.store (true, std::memory_order_release);
-    triggerAsyncUpdate();
+    // Real-time safe: defer lock, explanation formatting, and host parameter writes off audio thread.
+    if (juce::MessageManager::existsAndIsCurrentThread())
+        applyIntensityUpdate();
+    else
+        intensityUpdatePending.store (true, std::memory_order_release);
 }
 
-void justEqProcessor::handleAsyncUpdate()
+void justEqProcessor::applyIntensityUpdate()
 {
-    if (!alive->load (std::memory_order_acquire)) return;
+    if (suppressIntensityCallback.load (std::memory_order_relaxed) != 0 ||
+        !hasLearned.load (std::memory_order_acquire))
+        return;
 
+    justeq::AiPrediction copy;
+    {
+        const juce::ScopedLock sl (stateLock);
+        copy = learnedPrediction;
+    }
+    const float intensity = pIntensity->load (std::memory_order_relaxed) * 0.01f;
+    const auto scaled = justeq::AiEngine::applyIntensity (copy, intensity);
+    const auto newExpl = juce::String (justeq::AiEngine::explain (copy, intensity));
+    {
+        const juce::ScopedLock sl (stateLock);
+        lastExplanation = newExpl;
+    }
+    applyBandsToHost (scaled, false, "Adjust AI Intensity");
+    sendChangeMessage();
+}
+
+void justEqProcessor::handleDispatchTick()
+{
     if (latencyUpdatePending.exchange (false, std::memory_order_acq_rel))
         setLatencySamples (reportedLatency.load (std::memory_order_relaxed));
 
-    if (intensityUpdatePending.exchange (false, std::memory_order_acq_rel))
-    {
-        if (suppressIntensityCallback.load (std::memory_order_relaxed) == 0 &&
-            hasLearned.load (std::memory_order_acquire))
-        {
-            justeq::AiPrediction copy;
-            {
-                const juce::ScopedLock sl (stateLock);
-                copy = learnedPrediction;
-            }
-            const float intensity = pIntensity->load (std::memory_order_relaxed) * 0.01f;
-            const auto scaled = justeq::AiEngine::applyIntensity (copy, intensity);
-            const auto newExpl = juce::String (justeq::AiEngine::explain (copy, intensity));
-            {
-                const juce::ScopedLock sl (stateLock);
-                lastExplanation = newExpl;
-            }
-            applyBandsToHost (scaled, false, "Adjust AI Intensity");
-            sendChangeMessage();
-        }
-    }
+    if (intensityUpdatePending.exchange (false, std::memory_order_acq_rel)) applyIntensityUpdate();
 }
+
+void justEqProcessor::startUpdateCheck() { updates->start(); }
+
+juce::String justEqProcessor::newerVersion() const { return updates->newerVersion(); }
 
 void justEqProcessor::run()
 {
@@ -778,6 +812,8 @@ void justEqProcessor::run()
             learnScPendingL.clear();
             learnScPendingR.clear();
             learnSawExtSc = false;
+            learnPeerPow.fill (0.0);
+            learnPeerCount = 0;
         }
 
         if (learnResetRequested.exchange (false, std::memory_order_acq_rel))
@@ -927,9 +963,9 @@ void justEqProcessor::run()
 
                 justeq::AiPrediction pred{};
                 juce::String unmaskedAgainst;
-                if (!learnSawExtSc && learnPeerCount >= 10)
+                if (learnPeerName.isNotEmpty() && learnPeerCount >= 10)
                 {
-                    // Smart Unmask against another justEq instance's averaged spectrum (no sidechain routing)
+                    // Smart Unmask against another justEq instance's averaged spectrum (explicitly chosen target)
                     std::array<float, justeq::kThirdOctBands> peerDb{};
                     for (std::size_t b = 0; b < justeq::kThirdOctBands; ++b)
                         peerDb[b] = (float) (10.0 * std::log10 (learnPeerPow[b] / (double) learnPeerCount + 1.0e-12));
@@ -982,13 +1018,13 @@ void justEqProcessor::run()
                 meterDetectedProfile.store ((int) pred.detectedProfile, std::memory_order_relaxed);
                 meterDetectedConf.store (pred.confidence, std::memory_order_relaxed);
 
-                auto guard = alive;
+                auto guard = callbackGuard;
                 const uint64_t applyGen = localLearnGen;
                 juce::MessageManager::callAsync (
                     [this, guard, applyGen, scaledBands]
                     {
-                        if (!guard->load (std::memory_order_acquire) ||
-                            !learnApplying.load (std::memory_order_acquire) ||
+                        const std::lock_guard<std::mutex> lock (guard->mutex);
+                        if (!guard->alive || !learnApplying.load (std::memory_order_acquire) ||
                             applyGen != learnGeneration.load (std::memory_order_acquire))
                             return;
                         applyBandsToHost (scaledBands, true, "Smart Learn EQ");
@@ -1133,9 +1169,51 @@ juce::String justEqProcessor::explanation() const
     return lastExplanation;
 }
 
+juce::String justEqProcessor::analyzeReferenceFile (const juce::File& file, const std::atomic<bool>* cancel,
+                                                justeq::SpectralProfile& outSpec) const
+{
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
+    if (reader == nullptr || reader->lengthInSamples <= 0 || !std::isfinite (reader->sampleRate) ||
+        reader->sampleRate < 8000.0 || reader->sampleRate > 384000.0)
+        return "Couldn't read " + file.getFileName() + ".";
+
+    const auto total = reader->lengthInSamples;
+    const auto start = total > (juce::int64) (reader->sampleRate * 40.0) ? total / 5 : 0;
+    const int len = (int) std::min<juce::int64> (total - start, (juce::int64) (reader->sampleRate * 60.0));
+    if (len < 4096) return "The reference audio is too short.";
+
+    std::vector<float> refL, refR;
+    refL.reserve ((std::size_t) len);
+    refR.reserve ((std::size_t) len);
+    constexpr int kChunk = 65536;
+    juce::AudioBuffer<float> chunkBuf (2, kChunk);
+    for (int done = 0; done < len;)
+    {
+        if (cancel != nullptr && cancel->load (std::memory_order_acquire)) return {};
+        const int n = std::min (kChunk, len - done);
+        chunkBuf.clear();
+        if (!reader->read (&chunkBuf, 0, n, start + done, true, true))
+            return "Couldn't read " + file.getFileName() + ".";
+        refL.insert (refL.end(), chunkBuf.getReadPointer (0), chunkBuf.getReadPointer (0) + n);
+        refR.insert (refR.end(), chunkBuf.getReadPointer (1), chunkBuf.getReadPointer (1) + n);
+        done += n;
+    }
+
+    if (cancel != nullptr && cancel->load (std::memory_order_acquire)) return {};
+    outSpec = justeq::analyzeSpectrum (refL.data(), refR.data(), refL.size(), reader->sampleRate, cancel);
+    if (!outSpec.valid) return "The reference audio is silent.";
+    return {};
+}
+
 juce::String justEqProcessor::matchReference (const juce::File& file)
 {
+    refMatchCancel.store (true, std::memory_order_release);
+    refMatchGeneration.fetch_add (1, std::memory_order_acq_rel);
+    if (refMatchThread.joinable()) refMatchThread.join();
     cancelLearnInternal();
+
     std::vector<float> l, r;
     double learnedSr = 48000.0;
     {
@@ -1147,25 +1225,11 @@ juce::String justEqProcessor::matchReference (const juce::File& file)
         learnedSr = learnAudioRate;
     }
 
-    juce::AudioFormatManager formats;
-    formats.registerBasicFormats();
-    std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
-    if (reader == nullptr || reader->lengthInSamples <= 0 || reader->sampleRate <= 0.0)
-        return "Couldn't read " + file.getFileName() + ".";
-
-    const auto total = reader->lengthInSamples;
-    const auto start = total > (juce::int64) (reader->sampleRate * 40.0) ? total / 5 : 0;
-    const int len = (int) std::min<juce::int64> (total - start, (juce::int64) (reader->sampleRate * 60.0));
-    if (len < 4096) return "The reference audio is too short.";
-
-    juce::AudioBuffer<float> buf (2, len);
-    buf.clear();
-    if (!reader->read (&buf, 0, len, start, true, true)) return "Couldn't read " + file.getFileName() + ".";
+    justeq::SpectralProfile refSpec;
+    if (const auto err = analyzeReferenceFile (file, nullptr, refSpec); err.isNotEmpty()) return err;
 
     const auto trackSpec = justeq::analyzeSpectrum (l.data(), r.data(), l.size(), learnedSr);
-    const auto refSpec =
-        justeq::analyzeSpectrum (buf.getReadPointer (0), buf.getReadPointer (1), (std::size_t) len, reader->sampleRate);
-    if (!trackSpec.valid || !refSpec.valid) return "The reference audio is silent.";
+    if (!trackSpec.valid) return "The learned track audio is silent.";
 
     const float intensity = pIntensity->load (std::memory_order_relaxed) * 0.01f;
     auto pred = justeq::AiEngine::matchReference (trackSpec, refSpec, file.getFileNameWithoutExtension().toStdString());
@@ -1185,6 +1249,92 @@ juce::String justEqProcessor::matchReference (const juce::File& file)
     applyBandsToHost (scaledBands, true, "Match Reference EQ");
     sendChangeMessage();
     return text;
+}
+
+void justEqProcessor::matchReferenceAsync (const juce::File& file, std::function<void (juce::String)> onDone)
+{
+    refMatchCancel.store (true, std::memory_order_release);
+    const uint64_t myGen = refMatchGeneration.fetch_add (1, std::memory_order_acq_rel) + 1;
+    if (refMatchThread.joinable()) refMatchThread.join();
+    cancelLearnInternal();
+
+    std::vector<float> l, r;
+    double learnedSr = 48000.0;
+    {
+        const juce::ScopedLock sl (stateLock);
+        if (!hasLearned.load() || learnAudioL.empty())
+        {
+            if (onDone) onDone ("Press Learn on your track first, then match a reference.");
+            return;
+        }
+        l = learnAudioL;
+        r = learnAudioR;
+        learnedSr = learnAudioRate;
+    }
+
+    refMatchCancel.store (false, std::memory_order_release);
+    const uint64_t startStateGen = stateGeneration.load (std::memory_order_acquire);
+    const float intensity = pIntensity->load (std::memory_order_relaxed) * 0.01f;
+    auto guard = callbackGuard;
+
+    refMatchThread = std::thread (
+        [this, guard, file, refL = std::move (l), refR = std::move (r), learnedSr, intensity, myGen, startStateGen,
+         doneCb = std::move (onDone)]() mutable
+        {
+            justeq::SpectralProfile refSpec;
+            juce::String err = analyzeReferenceFile (file, &refMatchCancel, refSpec);
+            justeq::AiPrediction pred{};
+            std::array<justeq::BandParams, justeq::kMaxBands> scaledBands{};
+            if (err.isEmpty() && !refMatchCancel.load (std::memory_order_acquire))
+            {
+                const auto trackSpec =
+                    justeq::analyzeSpectrum (refL.data(), refR.data(), refL.size(), learnedSr, &refMatchCancel);
+                if (!refMatchCancel.load (std::memory_order_acquire))
+                {
+                    if (!trackSpec.valid)
+                        err = "The learned track audio is silent.";
+                    else
+                    {
+                        pred = justeq::AiEngine::matchReference (trackSpec, refSpec,
+                                                                 file.getFileNameWithoutExtension().toStdString());
+                        scaledBands = justeq::AiEngine::applyIntensity (pred, intensity);
+                    }
+                }
+            }
+
+            if (refMatchCancel.load (std::memory_order_acquire)) return;
+
+            juce::MessageManager::callAsync (
+                [this, guard, myGen, startStateGen, file, pred, scaledBands, intensity, err,
+                 replyCb = std::move (doneCb)]() mutable
+                {
+                    const std::lock_guard<std::mutex> lock (guard->mutex);
+                    if (!guard->alive || myGen != refMatchGeneration.load (std::memory_order_acquire) ||
+                        startStateGen != stateGeneration.load (std::memory_order_acquire))
+                        return;
+
+                    if (err.isNotEmpty())
+                    {
+                        if (replyCb) replyCb (err);
+                        return;
+                    }
+
+                    const auto sep = juce::String::fromUTF8 ("  \xc2\xb7  ");
+                    juce::String text;
+                    {
+                        const juce::ScopedLock sl (stateLock);
+                        learnedPrediction = pred;
+                        lastExplanation = juce::String (justeq::AiEngine::explain (pred, intensity));
+                        lastSummary = "Match" + sep + file.getFileNameWithoutExtension() + sep +
+                                      juce::String (pred.numBands) + " bands";
+                        text = lastExplanation;
+                    }
+                    hasLearned.store (true, std::memory_order_release);
+                    applyBandsToHost (scaledBands, true, "Match Reference EQ");
+                    sendChangeMessage();
+                    if (replyCb) replyCb (text);
+                });
+        });
 }
 
 justEqProcessor::Warning justEqProcessor::currentWarning (const Telemetry& t)
@@ -1326,6 +1476,9 @@ void justEqProcessor::setStateInformation (const void* data, int sizeInBytes)
 
 void justEqProcessor::restoreLearnedFromTree (const juce::ValueTree& tree, bool keepLearnAudio)
 {
+    auto finiteLimit = [] (float lo, float hi, float v, float fallback)
+    { return std::isfinite (v) ? juce::jlimit (lo, hi, v) : fallback; };
+
     const bool learned = (bool) tree.getProperty ("hasLearned", false);
     lastSummary = tree.getProperty ("learnedSummary", juce::String()).toString();
     lastExplanation = tree.getProperty ("learnedExplanation", juce::String()).toString();
@@ -1335,7 +1488,7 @@ void justEqProcessor::restoreLearnedFromTree (const juce::ValueTree& tree, bool 
         learnAudioR.clear();
     }
     if (tree.hasProperty ("presetName")) currentPresetName = tree.getProperty ("presetName").toString();
-    if (tree.hasProperty ("unmaskPeer")) unmaskPeer = tree.getProperty ("unmaskPeer").toString();
+    unmaskPeer = tree.hasProperty ("unmaskPeer") ? tree.getProperty ("unmaskPeer").toString() : juce::String();
 
     if (learned)
     {
@@ -1343,12 +1496,12 @@ void justEqProcessor::restoreLearnedFromTree (const juce::ValueTree& tree, bool 
         learnedPrediction.numBands = juce::jlimit (0, justeq::kMaxBands, (int) tree.getProperty ("ai_numBands", 0));
         learnedPrediction.detectedProfile =
             (justeq::SourceProfile) juce::jlimit (0, justeq::kNumProfiles, (int) tree.getProperty ("ai_profile", 1));
-        learnedPrediction.confidence = juce::jlimit (0.0f, 1.0f, (float) tree.getProperty ("ai_conf", 0.9));
+        learnedPrediction.confidence = finiteLimit (0.0f, 1.0f, (float) tree.getProperty ("ai_conf", 0.9), 0.9f);
         learnedPrediction.smartUnmask = (bool) tree.getProperty ("ai_unmask", false);
         learnedPrediction.referenceMatch = (bool) tree.getProperty ("ai_refMatch", false);
         learnedPrediction.testedOnAudio = (bool) tree.getProperty ("ai_tested", false);
-        learnedPrediction.beforeErrDb = (float) tree.getProperty ("ai_before", 0.0);
-        learnedPrediction.afterErrDb = (float) tree.getProperty ("ai_after", 0.0);
+        learnedPrediction.beforeErrDb = finiteLimit (-120.0f, 120.0f, (float) tree.getProperty ("ai_before", 0.0), 0.0f);
+        learnedPrediction.afterErrDb = finiteLimit (-120.0f, 120.0f, (float) tree.getProperty ("ai_after", 0.0), 0.0f);
         learnedPrediction.refName = tree.getProperty ("ai_refName", juce::String()).toString().toStdString();
         for (int i = 0; i < justeq::kMaxBands; ++i)
         {
@@ -1357,13 +1510,13 @@ void justEqProcessor::restoreLearnedFromTree (const juce::ValueTree& tree, bool 
             b.active = (bool) tree.getProperty (p + "act", false);
             if (!b.active) continue;
             b.shape = (justeq::BandShape) juce::jlimit (0, 8, (int) tree.getProperty (p + "sh", 0));
-            b.freqHz = juce::jlimit (20.0f, 20000.0f, (float) tree.getProperty (p + "hz", 1000.0));
-            b.gainDb = juce::jlimit (-24.0f, 24.0f, (float) tree.getProperty (p + "db", 0.0));
-            b.q = juce::jlimit (0.1f, 18.0f, (float) tree.getProperty (p + "q", 1.0));
+            b.freqHz = finiteLimit (20.0f, 20000.0f, (float) tree.getProperty (p + "hz", 1000.0), 1000.0f);
+            b.gainDb = finiteLimit (-24.0f, 24.0f, (float) tree.getProperty (p + "db", 0.0), 0.0f);
+            b.q = finiteLimit (0.1f, 18.0f, (float) tree.getProperty (p + "q", 1.0), 1.0f);
             b.slopeIdx = juce::jlimit (0, 5, (int) tree.getProperty (p + "sl", 1));
             b.stereo = (justeq::BandStereo) juce::jlimit (0, 4, (int) tree.getProperty (p + "st", 0));
-            b.dynRangeDb = juce::jlimit (-24.0f, 24.0f, (float) tree.getProperty (p + "dr", 0.0));
-            b.dynThreshDb = juce::jlimit (-60.0f, 0.0f, (float) tree.getProperty (p + "dt", -20.0));
+            b.dynRangeDb = finiteLimit (-24.0f, 24.0f, (float) tree.getProperty (p + "dr", 0.0), 0.0f);
+            b.dynThreshDb = finiteLimit (-60.0f, 0.0f, (float) tree.getProperty (p + "dt", -20.0), -20.0f);
             b.dynAuto = (bool) tree.getProperty (p + "da", true);
             b.dynExtSc = (bool) tree.getProperty (p + "ds", false);
             b.dynSpectral = (bool) tree.getProperty (p + "dx", false);
@@ -1376,27 +1529,60 @@ void justEqProcessor::applyStateXml (const juce::XmlElement& xml, bool snapDsp)
 {
     if (!xml.hasTagName (apvts.state.getType())) return;
 
+    refMatchCancel.store (true, std::memory_order_release);
+    refMatchGeneration.fetch_add (1, std::memory_order_acq_rel);
     cancelLearnInternal();
     soloBandIndex.store (-1, std::memory_order_relaxed);
 
     auto tree = juce::ValueTree::fromXml (xml);
     justeq::sanitizeStateParameters (*this, tree);
+
+    const bool onMessageThread = juce::MessageManager::existsAndIsCurrentThread();
     suppressIntensityCallback.fetch_add (1, std::memory_order_acq_rel);
+    uint64_t myStateGen = 0;
     {
         const juce::ScopedLock sl (stateLock);
+        myStateGen = stateGeneration.fetch_add (1, std::memory_order_acq_rel) + 1;
         restoreLearnedFromTree (tree, false);
+        if (!onMessageThread) justeq::restoreStateParameters (*this, tree);
     }
-    apvts.replaceState (tree);
-    justeq::restoreStateParameters (*this, apvts.state);
-    suppressIntensityCallback.fetch_sub (1, std::memory_order_acq_rel);
 
-    if (snapDsp)
+    if (onMessageThread)
     {
-        snapDspRequested.store (true, std::memory_order_release);
-        undoManager.clearUndoHistory();
+        apvts.replaceState (tree);
+        justeq::restoreStateParameters (*this, apvts.state);
+        suppressIntensityCallback.fetch_sub (1, std::memory_order_acq_rel);
+
+        if (snapDsp)
+        {
+            snapDspRequested.store (true, std::memory_order_release);
+            undoManager.clearUndoHistory();
+        }
+        updateLatency (true);
+        sendChangeMessage();
+        return;
     }
-    updateLatency (true);
-    sendChangeMessage();
+
+    suppressIntensityCallback.fetch_sub (1, std::memory_order_acq_rel);
+    if (snapDsp) snapDspRequested.store (true, std::memory_order_release);
+    const int lat = justeq::EqEngine::latencyFor (readParams(), currentSampleRate.load (std::memory_order_relaxed));
+    reportedLatency.store (lat, std::memory_order_relaxed);
+    latencyUpdatePending.store (true, std::memory_order_release);
+
+    auto guard = callbackGuard;
+    juce::MessageManager::callAsync (
+        [this, guard, myStateGen, tree, snapDsp]() mutable
+        {
+            const std::lock_guard<std::mutex> lock (guard->mutex);
+            if (!guard->alive || myStateGen != stateGeneration.load (std::memory_order_acquire)) return;
+            suppressIntensityCallback.fetch_add (1, std::memory_order_acq_rel);
+            apvts.replaceState (tree);
+            justeq::restoreStateParameters (*this, apvts.state);
+            suppressIntensityCallback.fetch_sub (1, std::memory_order_acq_rel);
+            if (snapDsp) undoManager.clearUndoHistory();
+            updateLatency (true);
+            sendChangeMessage();
+        });
 }
 
 void justEqProcessor::updateLatency (bool always)
@@ -1406,10 +1592,7 @@ void justEqProcessor::updateLatency (bool always)
     if (juce::MessageManager::existsAndIsCurrentThread())
         setLatencySamples (lat);
     else
-    {
         latencyUpdatePending.store (true, std::memory_order_release);
-        triggerAsyncUpdate();
-    }
 }
 
 // ---------------------------------------------------------------- Factory Presets
@@ -1561,6 +1744,9 @@ void justEqProcessor::selectFactoryPreset (int index, bool notifyHostProgram)
 {
     const auto& ps = factoryPresets();
     if (!juce::isPositiveAndBelow (index, (int) ps.size())) return;
+    stateGeneration.fetch_add (1, std::memory_order_acq_rel);
+    refMatchCancel.store (true, std::memory_order_release);
+    refMatchGeneration.fetch_add (1, std::memory_order_acq_rel);
     cancelLearnInternal();
     currentProgram = index;
     soloBandIndex.store (-1, std::memory_order_relaxed);
@@ -1599,14 +1785,17 @@ void justEqProcessor::selectFactoryPreset (int index, bool notifyHostProgram)
     setGlobal ("input_gain", 0.0f);
     setGlobal ("output_gain", 0.0f);
     setGlobal ("phase_mode", pr.naturalPhase ? 1.0f : 0.0f);
+    setGlobal ("linear_res", 1.0f);
     setGlobal ("auto_gain", 0.0f);
     setGlobal ("character", 0.0f);
     setGlobal ("tame", 0.0f);
+    (void) apvts.copyState();
     suppressIntensityCallback.fetch_sub (1, std::memory_order_acq_rel);
 
     {
         const juce::ScopedLock sl (stateLock);
         currentPresetName = pr.name;
+        unmaskPeer.clear();
         lastSummary.clear();
         lastExplanation.clear();
     }
