@@ -8,6 +8,8 @@
 
 #include "WavReader.h"
 
+#include <csv.hpp>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -17,7 +19,6 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
-#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -115,29 +116,17 @@ int main (int argc, char** argv)
     std::array<std::array<std::vector<float>, 8>, kClasses> octDist;
     if (std::ifstream in (slakhCsv); in)
     {
-        std::string line;
-        std::getline (in, line); // header
+        csv::CSVReader reader (in, csv::CSVFormat{});
         int slakhRows = 0;
-        while (std::getline (in, line))
+        for (const auto& row : reader)
         {
-            const auto q1 = line.find ('"');
-            if (q1 == std::string::npos) continue;
-            const auto q2 = line.find ('"', q1 + 1);
-            if (q2 == std::string::npos) continue;
-            if (line.substr (0, q1 - 1) != "train") continue;
-            std::stringstream rest (line.substr (q2 + 2));
-            std::string tok;
-            std::getline (rest, tok, ','); // stem
-            std::getline (rest, tok, ',');
-            const int label = std::stoi (tok);
-            if (label < 4 || label >= kClasses) continue;
-            std::getline (rest, tok, ','); // window_s
-            float f[26]{};
-            for (int i = 0; i < 26; ++i)
-            {
-                std::getline (rest, tok, ',');
-                f[i] = std::stof (tok);
-            }
+            if (row.size() != 31 || row[0].get_sv() != "train") continue;
+            int label = -1;
+            if (!row[3].try_get (label) || label < 4 || label >= kClasses) continue;
+
+            std::array<float, 26> f{};
+            std::size_t column = 5;
+            if (!std::all_of (f.begin(), f.end(), [&] (float& x) { return row[column++].try_get (x); })) continue;
             // Band shape f14..f21 normalized around bands 1..6 (160..5000 Hz)
             float core = 0.0f;
             for (int k = 1; k <= 6; ++k)

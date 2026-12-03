@@ -165,8 +165,17 @@ if(NOT MSVC)
     target_compile_options(justeq_learn_eval PRIVATE -Wall -Wextra)
 endif()
 
+set(CSV_BUILD_TESTS OFF)
+set(CSV_BUILD_PROGRAMS OFF)
+set(CSV_NO_SIMD ON) # Keep the tool usable on x86 hosts without AVX2.
+FetchContent_Declare(csv-parser
+    URL https://codeload.github.com/vincentlaucsb/csv-parser/tar.gz/refs/tags/v5.6.0
+    URL_HASH SHA256=d13c8aaf7c850e0eb0e489e7fd9ccefd3db951e852ef0fc3a097f7528d375850
+    EXCLUDE_FROM_ALL)
+FetchContent_MakeAvailable(csv-parser)
+
 add_executable(justeq_targets tools/train_targets.cpp)
-target_link_libraries(justeq_targets PRIVATE justeq_core juce::juce_audio_formats)
+target_link_libraries(justeq_targets PRIVATE justeq_core juce::juce_audio_formats csv)
 target_compile_definitions(justeq_targets PRIVATE JUCE_USE_CURL=0)
 if(NOT MSVC)
     target_compile_options(justeq_targets PRIVATE -Wall -Wextra)
