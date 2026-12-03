@@ -8,6 +8,7 @@
 
 #include "WavReader.h"
 
+#include <CLI/CLI.hpp>
 #include <csv.hpp>
 
 #include <algorithm>
@@ -53,14 +54,17 @@ float pct (std::vector<float>& v, float p)
 
 int main (int argc, char** argv)
 {
-    if (argc < 4)
-    {
-        std::fprintf (stderr, "usage: justeq_targets <musdb18hq_root> <slakh_features.csv> <out_header>\n");
-        return 2;
-    }
-    const fs::path musdbRoot = argv[1];
-    const fs::path slakhCsv = argv[2];
-    const fs::path outHeader = argv[3];
+    CLI::App app{ "Generate EQ target curves", "justeq_targets" };
+    std::string root, csvPath, outArg;
+    app.add_option ("musdb18hq_root", root)->required();
+    app.add_option ("slakh_features.csv", csvPath)->required();
+    app.add_option ("out_header", outArg)->required();
+    try { app.parse (argc, app.ensure_utf8 (argv)); }
+    catch (const CLI::ParseError& e) { return app.exit (e) == 0 ? 0 : 2; }
+
+    const fs::path musdbRoot { std::u8string (root.begin(), root.end()) };
+    const fs::path slakhCsv { std::u8string (csvPath.begin(), csvPath.end()) };
+    const fs::path outHeader { std::u8string (outArg.begin(), outArg.end()) };
 
     constexpr int kClasses = 9;
     const char* classNames[kClasses]{ "Vocal", "Drums", "Bass", "Bus", "Guitar", "Keys", "Synth", "Strings", "Horns" };

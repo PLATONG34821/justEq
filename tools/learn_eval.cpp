@@ -19,13 +19,14 @@
 
 #include "WavReader.h"
 
+#include <CLI/CLI.hpp>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -766,25 +767,19 @@ int runTrainCurve (const fs::path& root, const fs::path& outHeader, int maxSongs
 
 int main (int argc, char** argv)
 {
-    if (argc < 2)
-    {
-        std::fprintf (stderr,
-                      "usage: justeq_learn_eval <musdb18hq_root> [--tune] [--train-curve <out_header>] [--songs N]\n");
-        return 2;
-    }
-    const fs::path root = argv[1];
+    CLI::App app{ "Evaluate Smart Learn on MUSDB18-HQ", "justeq_learn_eval" };
+    std::string rootArg, trainCurveArg;
     bool tune = false;
-    fs::path trainCurveOut;
     int songs = 1000;
-    for (int i = 2; i < argc; ++i)
-    {
-        if (std::strcmp (argv[i], "--tune") == 0)
-            tune = true;
-        else if (std::strcmp (argv[i], "--train-curve") == 0 && i + 1 < argc)
-            trainCurveOut = argv[++i];
-        else if (std::strcmp (argv[i], "--songs") == 0 && i + 1 < argc)
-            songs = std::atoi (argv[++i]);
-    }
+    app.add_option ("musdb18hq_root", rootArg)->required();
+    app.add_flag ("--tune", tune, "Tune Learn parameters before scoring");
+    app.add_option ("--train-curve", trainCurveArg, "Train and write curve weights");
+    app.add_option ("--songs", songs, "Maximum songs per split")->check (CLI::NonNegativeNumber);
+    try { app.parse (argc, app.ensure_utf8 (argv)); }
+    catch (const CLI::ParseError& e) { return app.exit (e) == 0 ? 0 : 2; }
+
+    const fs::path root { std::u8string (rootArg.begin(), rootArg.end()) };
+    const fs::path trainCurveOut { std::u8string (trainCurveArg.begin(), trainCurveArg.end()) };
 
     const LearnTuning defaults = AiEngine::tuning();
     if (!trainCurveOut.empty()) return runTrainCurve (root, trainCurveOut, songs, defaults);
