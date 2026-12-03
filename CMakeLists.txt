@@ -27,6 +27,21 @@ FetchContent_Declare(signalsmith-linear
     SYSTEM)
 FetchContent_MakeAvailable(signalsmith-linear)
 
+# Eigen is header-only. Only the reference fit needs the headers.
+set(JUSTEQ_EIGEN_VERSION 5.0.1)
+set(JUSTEQ_EIGEN_SOURCE_URL "https://gitlab.com/libeigen/eigen/-/archive/${JUSTEQ_EIGEN_VERSION}/eigen-${JUSTEQ_EIGEN_VERSION}.tar.gz")
+FetchContent_Declare(eigen
+    URL "${JUSTEQ_EIGEN_SOURCE_URL}"
+    URL_HASH SHA256=e9c326dc8c05cd1e044c71f30f1b2e34a6161a3b6ecf445d56b53ff1669e3dec
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SOURCE_SUBDIR unused)
+FetchContent_MakeAvailable(eigen)
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/Eigen-SOURCE.txt" CONTENT [=[
+This build uses Eigen @JUSTEQ_EIGEN_VERSION@ under the Mozilla Public License 2.0.
+The unmodified Eigen source is available at @JUSTEQ_EIGEN_SOURCE_URL@.
+See COPYING.MPL2 and the accompanying third-party notices.
+]=] @ONLY)
+
 # ---------------------------------------------------------------- core: real-time DSP + analyzer + AI (no JUCE)
 add_library(justeq_core STATIC
     src/core/EqEngine.cpp
@@ -36,6 +51,8 @@ add_library(justeq_core STATIC
     src/core/LinearPhase.cpp
     src/core/SpectralDynamics.cpp)
 target_include_directories(justeq_core PUBLIC src/core)
+target_include_directories(justeq_core SYSTEM PRIVATE "${eigen_SOURCE_DIR}")
+target_compile_definitions(justeq_core PRIVATE EIGEN_MPL2_ONLY)
 find_package(Threads REQUIRED)
 target_link_libraries(justeq_core PUBLIC Threads::Threads signalsmith-linear)
 if(MSVC)
@@ -105,6 +122,12 @@ foreach(format IN LISTS JUSTEQ_FORMATS)
         COMMAND ${CMAKE_COMMAND} -E make_directory "${license_dir}"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${signalsmith-linear_SOURCE_DIR}/LICENSE.txt" "${license_dir}/Signalsmith-Linear-LICENSE.txt"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${license_dir}/Eigen"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_BINARY_DIR}/Eigen-SOURCE.txt"
+            "${eigen_SOURCE_DIR}/COPYING.MPL2" "${eigen_SOURCE_DIR}/COPYING.README"
+            "${eigen_SOURCE_DIR}/COPYING.BSD" "${eigen_SOURCE_DIR}/COPYING.MINPACK"
+            "${eigen_SOURCE_DIR}/COPYING.APACHE" "${license_dir}/Eigen/"
         VERBATIM)
 endforeach()
 

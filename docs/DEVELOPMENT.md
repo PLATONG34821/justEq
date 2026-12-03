@@ -91,6 +91,7 @@ See [DAW_TESTING.md](DAW_TESTING.md) for the manual DAW verification checklist.
 
 - [JUCE](https://juce.com) — AGPL-3.0 / commercial
 - [Signalsmith Linear 0.6.4](https://github.com/Signalsmith-Audio/linear/tree/0.6.4) — MIT (FFT, accelerated by vDSP on macOS)
+- [Eigen 5.0.1](https://gitlab.com/libeigen/eigen/-/releases/5.0.1) — MPL 2.0 (the fitting solver shared by Match Reference and Smart Learn). The corresponding source link and license notices are included in the plug-in bundle.
 - [Inter](https://rsms.me/inter/) — SIL Open Font License 1.1 (`resources/fonts/OFL-LICENSE.txt`)
 - [Phosphor Icons](https://phosphoricons.com) — MIT (`resources/icons/PHOSPHOR-LICENSE.txt`; path data in `src/plugin/ui/ThemeCore.cpp` and `src/plugin/ui/Theme.cpp`)
 - [MUSDB18-HQ](https://zenodo.org/records/3338373) — Non-commercial use only (training data for Smart Learn & target corridors, not bundled)

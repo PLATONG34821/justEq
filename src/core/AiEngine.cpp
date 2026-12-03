@@ -4,6 +4,9 @@
 #include "ModelWeights.h"
 #include "TargetCurves.h"
 
+#include <Eigen/Cholesky>
+#include <Eigen/Core>
+
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -204,8 +207,9 @@ void refineBandsLevenbergMarquardt (std::array<BandParams, kMaxBands>& bands, in
     float cost = residuals (r);
     float lambda = 1.0e-2f;
     constexpr int m = (int) (hi - lo + 1);
-    std::vector<double> J ((std::size_t) (m * nv)), A ((std::size_t) (nv * nv)), g ((std::size_t) nv),
-        delta ((std::size_t) nv);
+    Eigen::MatrixXd jacobian (m, nv), normal (nv, nv), damped (nv, nv);
+    Eigen::VectorXd gradient (nv), damping (nv), delta (nv);
+    Eigen::LDLT<Eigen::MatrixXd> solver (nv);
     std::vector<float> x0 ((std::size_t) nv);
 
     for (int iter = 0; iter < 40 && cost > 1.0e-4f; ++iter)
@@ -218,73 +222,33 @@ void refineBandsLevenbergMarquardt (std::array<BandParams, kMaxBands>& bands, in
             residuals (rTry);
             setVar (vars[(std::size_t) j], x);
             for (int i = 0; i < m; ++i)
-                J[(std::size_t) (i * nv + j)] = (rTry[lo + (std::size_t) i] - r[lo + (std::size_t) i]) / h;
+                jacobian (i, j) = (rTry[lo + (std::size_t) i] - r[lo + (std::size_t) i]) / h;
         }
-        for (int a = 0; a < nv; ++a)
-        {
-            g[(std::size_t) a] = 0.0;
-            for (int i = 0; i < m; ++i)
-                g[(std::size_t) a] += J[(std::size_t) (i * nv + a)] * r[lo + (std::size_t) i];
-            for (int b = 0; b < nv; ++b)
-            {
-                double acc = 0.0;
-                for (int i = 0; i < m; ++i)
-                    acc += J[(std::size_t) (i * nv + a)] * J[(std::size_t) (i * nv + b)];
-                A[(std::size_t) (a * nv + b)] = acc;
-            }
-        }
+        const Eigen::Map<const Eigen::VectorXf> residual (r.data() + lo, m);
+        gradient.noalias() = jacobian.transpose() * residual.cast<double>();
+        normal.noalias() = jacobian.transpose() * jacobian;
+        damping = normal.diagonal().cwiseMax (1.0e-6);
         for (int j = 0; j < nv; ++j)
             x0[(std::size_t) j] = getVar (vars[(std::size_t) j]);
 
         bool improved = false;
         for (int tries = 0; tries < 6 && !improved; ++tries)
         {
-            // Solve (A + lambda diag(A)) delta = -g by Gaussian elimination with partial pivoting
-            std::vector<double> M = A, rhs ((std::size_t) nv);
-            for (int a = 0; a < nv; ++a)
+            // Damping makes the normal matrix positive definite even when bands overlap.
+            damped = normal;
+            damped.diagonal().noalias() += lambda * damping;
+            solver.compute (damped);
+            if (solver.info() != Eigen::Success || !(solver.vectorD().minCoeff() >= 1.0e-12))
             {
-                M[(std::size_t) (a * nv + a)] += lambda * std::max (1.0e-6, A[(std::size_t) (a * nv + a)]);
-                rhs[(std::size_t) a] = -g[(std::size_t) a];
+                lambda *= 8.0f;
+                continue;
             }
-            bool singular = false;
-            for (int c = 0; c < nv && !singular; ++c)
-            {
-                int piv = c;
-                for (int row = c + 1; row < nv; ++row)
-                    if (std::fabs (M[(std::size_t) (row * nv + c)]) > std::fabs (M[(std::size_t) (piv * nv + c)]))
-                        piv = row;
-                if (std::fabs (M[(std::size_t) (piv * nv + c)]) < 1.0e-12)
-                {
-                    singular = true;
-                    break;
-                }
-                if (piv != c)
-                {
-                    for (int k = 0; k < nv; ++k)
-                        std::swap (M[(std::size_t) (c * nv + k)], M[(std::size_t) (piv * nv + k)]);
-                    std::swap (rhs[(std::size_t) c], rhs[(std::size_t) piv]);
-                }
-                for (int row = c + 1; row < nv; ++row)
-                {
-                    const double f = M[(std::size_t) (row * nv + c)] / M[(std::size_t) (c * nv + c)];
-                    for (int k = c; k < nv; ++k)
-                        M[(std::size_t) (row * nv + k)] -= f * M[(std::size_t) (c * nv + k)];
-                    rhs[(std::size_t) row] -= f * rhs[(std::size_t) c];
-                }
-            }
-            if (!singular)
-                for (int c = nv - 1; c >= 0; --c)
-                {
-                    double acc = rhs[(std::size_t) c];
-                    for (int k = c + 1; k < nv; ++k)
-                        acc -= M[(std::size_t) (c * nv + k)] * delta[(std::size_t) k];
-                    delta[(std::size_t) c] = acc / M[(std::size_t) (c * nv + c)];
-                }
 
-            if (!singular)
+            delta = solver.solve (-gradient);
+            if (delta.allFinite())
             {
                 for (int j = 0; j < nv; ++j)
-                    setVar (vars[(std::size_t) j], x0[(std::size_t) j] + (float) delta[(std::size_t) j]);
+                    setVar (vars[(std::size_t) j], x0[(std::size_t) j] + static_cast<float> (delta (j)));
                 const float newCost = residuals (rTry);
                 if (newCost < cost)
                 {
