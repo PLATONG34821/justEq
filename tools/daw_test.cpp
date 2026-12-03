@@ -28,21 +28,24 @@ namespace
 
 void pumpMs (int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil (ms); }
 
-juce::File installedPlugin (bool au)
+juce::File installedPlugin (bool au, const juce::String& vst3Override = {})
 {
+    if (!au && vst3Override.isNotEmpty()) return juce::File (vst3Override);
     const auto lib =
         juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile ("Library/Audio/Plug-Ins");
     return au ? lib.getChildFile ("Components/" HOST_TEST_PLUGIN ".component")
               : lib.getChildFile ("VST3/" HOST_TEST_PLUGIN ".vst3");
 }
 
-std::unique_ptr<juce::AudioPluginInstance> load (juce::AudioPluginFormatManager& fm, bool au, double sr, int block)
+std::unique_ptr<juce::AudioPluginInstance> load (juce::AudioPluginFormatManager& fm, bool au, double sr, int block,
+                                                 const juce::String& vst3Override = {})
 {
     for (auto* format : fm.getFormats())
     {
         if ((format->getName() == "AudioUnit") != au || (!au && format->getName() != "VST3")) continue;
         juce::OwnedArray<juce::PluginDescription> types;
-        format->findAllTypesForFile (types, au ? HOST_TEST_AU_ID : installedPlugin (false).getFullPathName());
+        format->findAllTypesForFile (types,
+                                     au ? HOST_TEST_AU_ID : installedPlugin (false, vst3Override).getFullPathName());
         if (types.isEmpty()) continue;
         juce::String err;
         auto inst = fm.createPluginInstance (*types[0], sr, block, err);
@@ -136,11 +139,13 @@ double pdcNullError (juce::AudioPluginInstance& p, double sr, int block, int lat
     return err;
 }
 
-int publishMode (const juce::String& fmt, double seconds)
+int publishMode (const juce::String& fmt, double seconds, const juce::String& vst3Override)
 {
+    if (!std::isfinite (seconds) || seconds <= 0.0) return 2;
+    seconds = std::min (seconds, 30.0);
     juce::AudioPluginFormatManager fm;
     juce::addDefaultFormatsToManager (fm);
-    auto p = load (fm, fmt == "AU", 48000.0, 512);
+    auto p = load (fm, fmt == "AU", 48000.0, 512, vst3Override);
     if (p == nullptr) return 3;
     run (
         *p, 48000.0, 512, seconds,
@@ -157,13 +162,17 @@ int publishMode (const juce::String& fmt, double seconds)
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI gui;
+    juce::String vst3Override;
+    for (int i = 1; i + 1 < argc; ++i)
+        if (juce::String (argv[i]) == "--vst3") vst3Override = argv[i + 1];
+
     if (argc >= 4 && juce::String (argv[1]) == "--publish")
-        return publishMode (argv[2], juce::String (argv[3]).getDoubleValue());
+        return publishMode (argv[2], juce::String (argv[3]).getDoubleValue(), vst3Override);
     if (argc >= 4 && juce::String (argv[1]) == "--state") // --state <VST3|AU> <setup>: base64 state as hosts store it
     {
         juce::AudioPluginFormatManager fm;
         juce::addDefaultFormatsToManager (fm);
-        auto p = load (fm, juce::String (argv[2]) == "AU", 48000.0, 512);
+        auto p = load (fm, juce::String (argv[2]) == "AU", 48000.0, 512, vst3Override);
         if (p == nullptr) return 3;
         const juce::String setup (argv[3]);
         if (setup.startsWith ("lin")) setChoice (*p, "Phase Mode", 2, 3);
@@ -194,7 +203,8 @@ int main (int argc, char** argv)
             if (format->getName() != "VST3" && format->getName() != "AudioUnit") continue;
             juce::OwnedArray<juce::PluginDescription> types;
             format->findAllTypesForFile (
-                types, format->getName() == "AudioUnit" ? HOST_TEST_AU_ID : installedPlugin (false).getFullPathName());
+                types, format->getName() == "AudioUnit" ? HOST_TEST_AU_ID
+                                                        : installedPlugin (false, vst3Override).getFullPathName());
             for (auto* d : types)
                 std::printf ("%s\n",
                              d->createXml()->toString (juce::XmlElement::TextFormat().singleLine()).toRawUTF8());
@@ -207,11 +217,15 @@ int main (int argc, char** argv)
     constexpr double sr = 48000.0;
     constexpr int block = 512;
 
-    for (const bool au : { false, true })
+    std::vector<bool> formats{ false };
+#if JUCE_PLUGINHOST_AU
+    if (vst3Override.isEmpty() && installedPlugin (true).exists()) formats.push_back (true);
+#endif
+    for (const bool au : formats)
     {
         const juce::String fmt = au ? "AU" : "VST3";
-        std::printf ("%s (%s)\n", fmt.toRawUTF8(), installedPlugin (au).getFullPathName().toRawUTF8());
-        auto p = load (fm, au, sr, block);
+        std::printf ("%s (%s)\n", fmt.toRawUTF8(), installedPlugin (au, vst3Override).getFullPathName().toRawUTF8());
+        auto p = load (fm, au, sr, block, vst3Override);
         check (p != nullptr, "loads through JUCE's " + fmt + " host");
         if (p == nullptr) continue;
 
@@ -290,7 +304,7 @@ int main (int argc, char** argv)
         setChoice (*p, "Character", 2, 3);
         juce::MemoryBlock state;
         p->getStateInformation (state);
-        auto q = load (fm, au, sr, block);
+        auto q = load (fm, au, sr, block, vst3Override);
         q->setStateInformation (state.getData(), (int) state.getSize());
         pumpMs (150);
         const bool same =
@@ -330,11 +344,12 @@ int main (int argc, char** argv)
         };
         const int before = activeNames().size();
 
-        auto v = load (fm, false, sr, block);
-        auto a = load (fm, true, sr, block);
+        auto v = load (fm, false, sr, block, vst3Override);
+        const bool haveAu = std::find (formats.begin(), formats.end(), true) != formats.end();
+        auto a = load (fm, haveAu, sr, block, vst3Override);
         juce::AudioPluginInstance::TrackProperties tv, ta;
         tv.name = juce::String ("Host VST3 Vox");
-        ta.name = juce::String ("Host AU Pads");
+        ta.name = juce::String (haveAu ? "Host AU Pads" : "Host VST3 Pads");
         v->updateTrackProperties (tv);
         a->updateTrackProperties (ta);
         for (int i = 0; i < 120; ++i)
@@ -351,14 +366,20 @@ int main (int argc, char** argv)
         pumpMs (200);
         const auto names = activeNames();
         check (names.size() >= before + 2,
-               "VST3 and AU instances in one host both publish live spectra (" + names.joinIntoString (", ") + ")");
-        check (names.contains ("Host VST3 Vox") && names.contains ("Host AU Pads"),
+               "Multiple instances in one host both publish live spectra (" + names.joinIntoString (", ") + ")");
+        check (names.contains ("Host VST3 Vox") && names.contains (haveAu ? "Host AU Pads" : "Host VST3 Pads"),
                "Track names reach the instances through both wrappers");
 
         // A second host process (like REAPER's separate plug-in processes)
         juce::ChildProcess child;
         const auto self = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getFullPathName();
-        const bool started = child.start (juce::StringArray{ self, "--publish", "AU", "4" });
+        juce::StringArray childArgs{ self, "--publish", haveAu ? "AU" : "VST3", "4" };
+        if (vst3Override.isNotEmpty())
+        {
+            childArgs.add ("--vst3");
+            childArgs.add (vst3Override);
+        }
+        const bool started = child.start (childArgs);
         int seenOther = 0;
         for (int t = 0; t < 40 && seenOther == 0; ++t)
         {
