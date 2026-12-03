@@ -57,14 +57,10 @@ void LinearPhaseFir::stopWorker()
 {
     if (worker.joinable())
     {
-        {
-            const std::lock_guard<std::mutex> lk (requestLock);
-            quit.store (true);
-        }
-        wake.notify_all();
+        quit.store (true, std::memory_order_release);
         worker.join();
     }
-    quit.store (false);
+    quit.store (false, std::memory_order_release);
 }
 
 void LinearPhaseFir::prepare (double sampleRate)
@@ -75,6 +71,7 @@ void LinearPhaseFir::prepare (double sampleRate)
     taps = tapsFor (sr, resolution);
     parts = taps / kBlock;
     maxParts = tapsFor (sr, 2) / kBlock;
+    fadeBlocks = std::max (4, (int) std::round (0.042 * sr / (double) kBlock));
     blockFft.init (log2Int (2 * kBlock));
     for (int r = 0; r < 3; ++r)
         designFfts[(std::size_t) r].init (log2Int (tapsFor (sr, r)));
@@ -128,61 +125,83 @@ void LinearPhaseFir::reset()
 bool LinearPhaseFir::request (const EqParams& p)
 {
     if (pending == nullptr) return false;
-    std::unique_lock<std::mutex> lk (requestLock, std::try_to_lock);
-    if (!lk.owns_lock()) return false; // the designer is copying the previous request; try again next block
+    if (reqLock.test_and_set (std::memory_order_acquire)) return false;
     *pending = p;
-    requested.fetch_add (1);
-    lk.unlock();
-    wake.notify_one();
+    requested.fetch_add (1, std::memory_order_release);
+    reqLock.clear (std::memory_order_release);
     return true;
 }
 
 void LinearPhaseFir::designNow (const EqParams& p)
 {
-    unsigned v = 0;
-    {
-        const std::lock_guard<std::mutex> lk (requestLock);
-        *pending = p;
-        v = requested.fetch_add (1) + 1;
-    }
+    const std::lock_guard<std::mutex> dLock (designMutex);
+    while (reqLock.test_and_set (std::memory_order_acquire))
+        std::this_thread::yield();
+    *pending = p;
+    const unsigned v = requested.fetch_add (1, std::memory_order_release) + 1;
+    reqLock.clear (std::memory_order_release);
+
     setResolution (p.linearRes);
-    const int a = active.load();
+    const int a = active.load (std::memory_order_acquire);
     design (p, slots[(std::size_t) a]);
     slotVersion[(std::size_t) a] = v;
-    ready.store (-1);
-    fading.store (false);
-    designed.store (v);
-    installed.store (v);
+    ready.store (-1, std::memory_order_release);
+    fading.store (false, std::memory_order_release);
+    designed.store (v, std::memory_order_release);
+    installed.store (v, std::memory_order_release);
 }
 
 bool LinearPhaseFir::isSettled() const
 {
-    return installed.load() == requested.load() && !fading.load() && ready.load() < 0;
+    return installed.load (std::memory_order_acquire) == requested.load (std::memory_order_acquire) &&
+           !fading.load (std::memory_order_acquire) && ready.load (std::memory_order_acquire) < 0;
 }
 
 void LinearPhaseFir::workerLoop()
 {
-    while (!quit.load())
+    while (!quit.load (std::memory_order_acquire))
     {
+        if (requested.load (std::memory_order_acquire) == designed.load (std::memory_order_relaxed) ||
+            ready.load (std::memory_order_acquire) >= 0 || fading.load (std::memory_order_acquire))
+        {
+            std::this_thread::sleep_for (std::chrono::milliseconds (2));
+            continue;
+        }
+
+        const std::lock_guard<std::mutex> dLock (designMutex);
+        if (quit.load (std::memory_order_acquire)) break;
+        if (requested.load (std::memory_order_acquire) == designed.load (std::memory_order_relaxed) ||
+            ready.load (std::memory_order_acquire) >= 0 || fading.load (std::memory_order_acquire))
+            continue;
+
         EqParams p;
         unsigned v = 0;
+        bool locked = true;
+        while (reqLock.test_and_set (std::memory_order_acquire))
         {
-            std::unique_lock<std::mutex> lk (requestLock);
-            wake.wait_for (
-                lk, std::chrono::milliseconds (50), [this]
-                { return quit.load() || (requested.load() != designed.load() && ready.load() < 0 && !fading.load()); });
-            if (quit.load()) break;
-            if (requested.load() == designed.load() || ready.load() >= 0 || fading.load()) continue;
-            p = *pending;
-            v = requested.load();
+            if (quit.load (std::memory_order_acquire))
+            {
+                locked = false;
+                break;
+            }
+            std::this_thread::yield();
         }
+        if (!locked) break;
+        if (quit.load (std::memory_order_acquire))
+        {
+            reqLock.clear (std::memory_order_release);
+            break;
+        }
+        p = *pending;
+        v = requested.load (std::memory_order_acquire);
+        reqLock.clear (std::memory_order_release);
 
         const int s = 1 - active.load (std::memory_order_acquire);
         design (p, slots[(std::size_t) s]);
-        if (v != requested.load())
+        if (v != requested.load (std::memory_order_acquire))
             continue; // superseded while designing (or replaced by designNow): design the newest instead
         slotVersion[(std::size_t) s] = v;
-        designed.store (v);
+        designed.store (v, std::memory_order_release);
         ready.store (s, std::memory_order_release);
     }
 }
@@ -209,7 +228,7 @@ void LinearPhaseFir::design (const EqParams& p, Slot& out)
         cross = cross || b.stereo == BandStereo::Mid || b.stereo == BandStereo::Side;
         for (std::size_t k = 0; k < nb; ++k)
         {
-            const double f = std::max (1.0, (double) k * sr / (double) taps);
+            const double f = k == 0 ? 0.0 : (double) k * sr / (double) taps;
             g[k] *= std::pow (
                 10.0, 0.05 * EqEngine::bandResponseDb (b, 0.0f, p.gainScale, p.invert, f, sr, PhaseMode::LinearPhase));
         }
@@ -297,7 +316,6 @@ void LinearPhaseFir::processBlock() noexcept
             active.store (r); // nothing valid playing (resolution just changed): switch in hard, no fade
             ready.store (-1);
             installed.store (slotVersion[(std::size_t) r]);
-            wake.notify_one();
         }
         else
         {
@@ -364,7 +382,6 @@ void LinearPhaseFir::processBlock() noexcept
     {
         installed.store (slotVersion[(std::size_t) active.load()]);
         fading.store (false);
-        wake.notify_one();
     }
 }
 

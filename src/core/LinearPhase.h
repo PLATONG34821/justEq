@@ -5,7 +5,6 @@
 #include <array>
 #include <atomic>
 #include <complex>
-#include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -92,10 +91,10 @@ private:
     std::atomic<bool> fading{ false };
     int fadeFrom = 0, fadeBlock = 0, fadeBlocks = 4;
 
-    // Design requests (audio thread -> worker)
-    std::mutex requestLock;
-    std::condition_variable wake;
-    std::unique_ptr<EqParams> pending; // guarded by requestLock
+    // Design requests (audio thread -> worker, lock-free on audio thread; designMutex only serializes worker & designNow)
+    std::atomic_flag reqLock = ATOMIC_FLAG_INIT;
+    std::unique_ptr<EqParams> pending;
+    std::mutex designMutex;
     std::atomic<unsigned> requested{ 0 }, designed{ 0 }, installed{ 0 };
     std::atomic<bool> quit{ false };
     std::thread worker;
