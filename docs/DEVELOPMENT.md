@@ -5,16 +5,18 @@
 You need CMake ≥ 3.28, Ninja and a C++20 compiler: the Xcode command-line tools on macOS, Visual
 Studio 2022 (run from a "Developer" command prompt) on Windows, GCC or Clang on Linux plus JUCE's
 packages and libcurl for HTTPS (see `.github/workflows/build.yml`). JUCE 8.0.15 is downloaded by
-CMake (pinned version, checked against its SHA-256). The Smart Learn classifier weights and
-empirical 31-band target corridors are compiled into `src/core/ModelWeights.h` and
-`src/core/TargetCurves.h`, so no Python setup is needed to build.
+CMake (pinned version, checked against its SHA-256). The Smart Learn classifier weights, tonal-correction
+MLP weights, and empirical 31-band target corridors are compiled into `src/core/ModelWeights.h`,
+`src/core/CurveModelWeights.h`, and `src/core/TargetCurves.h`, so no Python setup is needed to build.
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
 
-The plug-ins are in `build/justEq_artefacts/Release/`, and are also installed for you:
+The plug-ins are in `build/justEq_artefacts/Release/`, and when `JUSTEQ_INSTALL_PLUGINS=ON` (the
+default) are also installed for you (pass `-DJUSTEQ_INSTALL_PLUGINS=OFF` to leave user plug-in
+folders untouched):
 
 - **macOS:** VST3 and AU in `~/Library/Audio/Plug-Ins/`. Local builds are ad-hoc signed, so they
   run on the machine that built them.
@@ -27,11 +29,16 @@ Every push is built and tested on macOS, Windows and Linux by GitHub Actions
 ## Testing
 
 ```sh
-./build/justeq_selftest
-./build/justeq_uitest_artefacts/Release/justeq_uitest docs/screenshots
+JUSTEQ_DATA_DIR=/tmp/justeq-test ./build/justeq_selftest
+JUSTEQ_DATA_DIR=/tmp/justeq-test ./build/justeq_uitest_artefacts/Release/justeq_uitest docs/screenshots
+JUSTEQ_DATA_DIR=/tmp/justeq-test ./build/justeq_host_test_artefacts/Release/justeq_host_test --vst3 build/justEq_artefacts/Release/VST3/justEq.vst3
+JUSTEQ_DATA_DIR=/tmp/justeq-test ./build/justeq_daw_test_artefacts/Release/justeq_daw_test --vst3 build/justEq_artefacts/Release/VST3/justEq.vst3
 auval -v aufx Je01 Cvtl
 pluginval --strictness-level 10 --validate-in-process --validate ~/Library/Audio/Plug-Ins/VST3/justEq.vst3
 ```
+
+Set `JUSTEQ_DATA_DIR` to an absolute folder during test runs so presets, update-check caches, and
+shared spectra do not touch your user folders.
 
 - `justeq_selftest`: deterministic DSP and AI verification (Bell, Low/High Shelf, 6–48 dB/oct
   Butterworth Low/High Cut, Notch, Band Pass, Tilt Shelf and All Pass accuracy against analytical
@@ -55,9 +62,9 @@ pluginval --strictness-level 10 --validate-in-process --validate ~/Library/Audio
   with `--train-curve` it trains the `CurveModel` MLP (`CurveModelWeights.h`) strictly on the train split
   (85/15 train/val), sweeps `LearnTuning` on val, and reports the held-out test split with the full
   pipeline (rendering + `refineOnAudio`).
-- `justeq_host_test` (macOS, CI too): the DAW checks shared by every just plug-in (load in each format, same
-  parameters, finite output, steady latency, session recall, editor opens).
-- `justeq_daw_test` (macOS, CI too): justEq's own checks; loads the INSTALLED `justEq.vst3` and `justEq.component` through
+- `justeq_host_test [--vst3 <path>]`: the DAW checks shared by every just plug-in (load in each format, same
+  parameters, finite output, steady latency, session recall, editor opens; runs in CI on all three OSes).
+- `justeq_daw_test [--vst3 <path>]` (macOS, CI too): justEq's own checks; loads `justEq.vst3` (and installed `justEq.component`) through
   JUCE's real VST3 and AU hosting and checks, per format: the latency the host sees in every phase mode /
   resolution / Tame, with a sample-exact PDC null against it; Linear Phase edits while playing (no clicks);
   session recall through the wrapper; the editor; and shared spectra across formats, track names, a second
@@ -122,6 +129,8 @@ cmake/         Packaging (macOS ad-hoc signing and local plug-in install).
 
 `<app data>` is `~/Library` on macOS, `%APPDATA%` on Windows and `~/.config` on Linux; `<support dir>`
 is `~/Library/Application Support` on macOS, `%APPDATA%` on Windows and `~/.config` on Linux.
+Uninstalling the plug-in does not remove presets or support files (`update-check.json`,
+`update-dismissed.txt`, `instances.shm`).
 DAW projects store all 171 parameters, the Unmask vs target plus the learned AI bands/summary (not the 15 s audio buffer—press
 Learn again to match a reference after reopening a project).
 
@@ -201,7 +210,7 @@ Learn again to match a reference after reopening a project).
 
 - [JUCE](https://juce.com): AGPL-3.0 / commercial
 - [Inter](https://rsms.me/inter/) font (UI typeface, embedded): SIL Open Font License 1.1, see `resources/fonts/OFL-LICENSE.txt`
-- [Phosphor Icons](https://phosphoricons.com) (UI icons, path data in `src/plugin/ui/Theme.cpp`): MIT, see `resources/icons/PHOSPHOR-LICENSE.txt`
+- [Phosphor Icons](https://phosphoricons.com) (UI icons, path data in `src/plugin/ui/ThemeCore.cpp` and `src/plugin/ui/Theme.cpp`): MIT, see `resources/icons/PHOSPHOR-LICENSE.txt`
 - [MUSDB18-HQ](https://zenodo.org/records/3338373) (training data for Smart Learn & target corridors, not bundled): non-commercial use only
 - [Slakh2100](https://zenodo.org/records/4599666) (training data for Smart Learn & target corridors, not bundled): CC BY 4.0
 
