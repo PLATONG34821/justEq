@@ -18,6 +18,7 @@ include(cmake/SuiteTargets.cmake)
 
 
 include(cmake/Packaging.cmake)
+include(cmake/SuiteSimd.cmake)
 
 # Match justStem's pinned FFT dependency.
 FetchContent_Declare(signalsmith-linear
@@ -52,6 +53,7 @@ add_library(justeq_core STATIC
     src/core/LinearPhase.cpp
     src/core/SpectralDynamics.cpp)
 target_include_directories(justeq_core PUBLIC src/core)
+target_include_directories(justeq_core SYSTEM PRIVATE "${xsimd_SOURCE_DIR}/include")
 target_include_directories(justeq_core SYSTEM PRIVATE "$<TARGET_PROPERTY:juce::juce_dsp,INTERFACE_INCLUDE_DIRECTORIES>")
 target_compile_definitions(justeq_core PRIVATE "$<TARGET_PROPERTY:juce::juce_core,INTERFACE_COMPILE_DEFINITIONS>")
 target_link_libraries(justeq_core INTERFACE juce::juce_dsp)
@@ -128,6 +130,8 @@ foreach(format IN LISTS JUSTEQ_FORMATS)
             "${signalsmith-linear_SOURCE_DIR}/LICENSE.txt" "${license_dir}/Signalsmith-Linear-LICENSE.txt"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${JUSTEQ_CERES_LICENSE}" "${license_dir}/Ceres-LICENSE.txt"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${xsimd_SOURCE_DIR}/LICENSE" "${license_dir}/xsimd-LICENSE.txt"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${license_dir}/Eigen"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_BINARY_DIR}/Eigen-SOURCE.txt"

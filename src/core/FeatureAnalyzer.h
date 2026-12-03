@@ -164,7 +164,8 @@ private:
 
     BiquadD kwShelfL, kwShelfR, kwHpL, kwHpR;
     BiquadD lpSub, bpMidHp, bpMidLp, hpHigh;
-    std::array<BiquadD, SignalFeatures::kBands> bandFilters;
+    // The octave filters have b1 = 0 and b2 = -b0. Store each coefficient across bands.
+    std::array<double, SignalFeatures::kBands> bandB0{}, bandA1{}, bandA2{}, bandZ1{}, bandZ2{};
     double lastMid = 0.0;
 
     // Rolling ring buffer of 400 frames (4.0 seconds) for Live Auto-Ride & metering
