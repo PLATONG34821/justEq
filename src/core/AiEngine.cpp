@@ -1,4 +1,5 @@
 #include "AiEngine.h"
+#include "DenseLayer.h"
 #include "CurveModel.h"
 #include "CurveModelWeights.h"
 #include "ModelWeights.h"
@@ -19,6 +20,21 @@ namespace justeq::curve
 namespace
 {
 std::atomic<const Weights*> overrideWeights{ nullptr };
+}
+
+std::array<float, kOut> forward (const Weights& w, const std::array<float, kIn>& x, Activations* act)
+{
+    const auto z1 = denseLayer (x, w.w1, w.b1);
+    auto h1 = z1;
+    for (auto& value : h1)
+        value = silu (value);
+    const auto z2 = denseLayer (h1, w.w2, w.b2);
+    auto h2 = z2;
+    for (auto& value : h2)
+        value = silu (value);
+    if (act != nullptr)
+        *act = { z1, h1, z2, h2 };
+    return denseLayer (h2, w.w3, w.b3);
 }
 
 const Weights& trained() { return kTrainedWeights; }
@@ -408,27 +424,12 @@ std::array<float, kNumProfiles> AiEngine::classify (const SignalFeatures& featur
                                          std::max (model::kFeatStd[(std::size_t) i], 1.0e-5f),
                                      -6.0f, 6.0f);
 
-    std::array<float, model::kClsHidden> h{};
-    for (int o = 0; o < model::kClsHidden; ++o)
-    {
-        float acc = model::kClsB1[(std::size_t) o];
-        const std::size_t row = (std::size_t) o * model::kFeatDim;
-        for (int i = 0; i < model::kFeatDim; ++i)
-            acc += model::kClsW1[row + (std::size_t) i] * z[(std::size_t) i];
-        h[(std::size_t) o] = silu (acc);
-    }
+    auto h = denseLayer (z, model::kClsW1, model::kClsB1);
+    for (auto& value : h)
+        value = silu (value);
+    const auto logits = denseLayer (h, model::kClsW2, model::kClsB2);
+    const float maxLogit = *std::max_element (logits.begin(), logits.end());
 
-    std::array<float, kNumProfiles> logits{};
-    float maxLogit = -1.0e9f;
-    for (int c = 0; c < kNumProfiles; ++c)
-    {
-        float acc = model::kClsB2[(std::size_t) c];
-        const std::size_t row = (std::size_t) c * model::kClsHidden;
-        for (int i = 0; i < model::kClsHidden; ++i)
-            acc += model::kClsW2[row + (std::size_t) i] * h[(std::size_t) i];
-        logits[(std::size_t) c] = acc;
-        maxLogit = std::max (maxLogit, acc);
-    }
 
     std::array<float, kNumProfiles> probs{};
     float sumExp = 0.0f;

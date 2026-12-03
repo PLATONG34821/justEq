@@ -27,7 +27,7 @@ FetchContent_Declare(signalsmith-linear
     SYSTEM)
 FetchContent_MakeAvailable(signalsmith-linear)
 
-# Eigen is header-only. Only the reference fit needs the headers.
+# Eigen is header-only.
 set(JUSTEQ_EIGEN_VERSION 5.0.1)
 set(JUSTEQ_EIGEN_SOURCE_URL "https://gitlab.com/libeigen/eigen/-/archive/${JUSTEQ_EIGEN_VERSION}/eigen-${JUSTEQ_EIGEN_VERSION}.tar.gz")
 FetchContent_Declare(eigen

@@ -60,49 +60,7 @@ struct Activations
 };
 
 /** Forward pass; `act` (optional) receives pre-activations and SiLU activations for training. */
-inline std::array<float, kOut> forward (const Weights& w, const std::array<float, kIn>& x, Activations* act = nullptr)
-{
-    std::array<float, kH1> z1{}, h1{};
-    for (int j = 0; j < kH1; ++j)
-    {
-        float acc = w.b1[(std::size_t) j];
-        const std::size_t row = (std::size_t) j * kIn;
-        for (int i = 0; i < kIn; ++i)
-            acc += w.w1[row + (std::size_t) i] * x[(std::size_t) i];
-        z1[(std::size_t) j] = acc;
-        h1[(std::size_t) j] = silu (acc);
-    }
-
-    std::array<float, kH2> z2{}, h2{};
-    for (int j = 0; j < kH2; ++j)
-    {
-        float acc = w.b2[(std::size_t) j];
-        const std::size_t row = (std::size_t) j * kH1;
-        for (int i = 0; i < kH1; ++i)
-            acc += w.w2[row + (std::size_t) i] * h1[(std::size_t) i];
-        z2[(std::size_t) j] = acc;
-        h2[(std::size_t) j] = silu (acc);
-    }
-
-    std::array<float, kOut> y{};
-    for (int o = 0; o < kOut; ++o)
-    {
-        float acc = w.b3[(std::size_t) o];
-        const std::size_t row = (std::size_t) o * kH2;
-        for (int j = 0; j < kH2; ++j)
-            acc += w.w3[row + (std::size_t) j] * h2[(std::size_t) j];
-        y[(std::size_t) o] = acc;
-    }
-
-    if (act != nullptr)
-    {
-        act->z1 = z1;
-        act->h1 = h1;
-        act->z2 = z2;
-        act->h2 = h2;
-    }
-    return y;
-}
+std::array<float, kOut> forward (const Weights& w, const std::array<float, kIn>& x, Activations* act = nullptr);
 
 const Weights& trained();
 void setOverride (const Weights* w);
