@@ -50,9 +50,10 @@ bool readWav (const fs::path& path, Stereo& out)
         if (!in.read (id, 4) || !in.read (reinterpret_cast<char*> (&sz), 4)) break;
         if (std::memcmp (id, "fmt ", 4) == 0)
         {
+            if (sz < 16 || sz > 65536u) return false;
             std::vector<char> fmt (sz);
             if (!in.read (fmt.data(), (std::streamsize) sz)) return false;
-            if (sz < 16) return false;
+            if ((sz & 1u) != 0 && !in.seekg (1, std::ios::cur)) return false;
             std::memcpy (&audioFmt, fmt.data() + 0, 2);
             std::memcpy (&channels, fmt.data() + 2, 2);
             std::memcpy (&sr, fmt.data() + 4, 4);
@@ -61,15 +62,19 @@ bool readWav (const fs::path& path, Stereo& out)
         }
         else if (std::memcmp (id, "data", 4) == 0)
         {
+            constexpr uint32_t kMaxDataBytes = 512u * 1024u * 1024u;
+            if (sz == 0 || sz > kMaxDataBytes) return false;
             data.resize (sz);
             if (!in.read (data.data(), (std::streamsize) sz)) return false;
+            if ((sz & 1u) != 0 && !in.seekg (1, std::ios::cur)) return false;
         }
         else
         {
-            in.seekg ((std::streamoff) (sz + (sz & 1u)), std::ios::cur);
+            if (!in.seekg ((std::streamoff) ((std::uint64_t) sz + (sz & 1u)), std::ios::cur)) break;
         }
     }
-    if (sr == 0 || channels == 0 || data.empty()) return false;
+    const bool validFmt = (audioFmt == 1 && (bits == 16 || bits == 24 || bits == 32)) || (audioFmt == 3 && bits == 32);
+    if (!validFmt || sr < 8000u || sr > 384000u || channels == 0 || channels > 16 || data.empty()) return false;
     const std::size_t bps = bits / 8;
     const std::size_t frameBytes = bps * channels;
     if (frameBytes == 0) return false;

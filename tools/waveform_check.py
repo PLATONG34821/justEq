@@ -12,6 +12,7 @@ Waveform only hosts plug-ins it has scanned: if justEq is missing from its plug-
 entries a scan would add (after backing the list up next to it as *.before-justEq.bak).
 """
 import math, os, random, re, struct, subprocess, sys
+from xml.sax.saxutils import escape as xml_escape
 
 WAVEFORM = "/Applications/Waveform 14.app/Contents/MacOS/Waveform 14"
 KNOWN = os.path.expanduser("~/Library/Application Support/Tracktion/Waveform/knownPluginList64.settings")
@@ -47,21 +48,28 @@ def write_test_wav(path):
         frames += struct.pack('<ff', v, v)
     hdr = b'RIFF' + struct.pack('<I', 36 + len(frames)) + b'WAVEfmt ' + struct.pack('<IHHIIHH', 16, 3, 2, SR, SR * 8, 8, 32) \
         + b'data' + struct.pack('<I', len(frames))
-    open(path, 'wb').write(hdr + frames)
+    with open(path, 'wb') as f:
+        f.write(hdr + frames)
 
 
 def read_wav_left(path):
-    b = open(path, 'rb').read()
+    with open(path, 'rb') as f:
+        b = f.read()
     i, fmt = 12, None
-    while i < len(b):
+    while i + 8 <= len(b):
         cid, sz = b[i:i + 4], struct.unpack('<I', b[i + 4:i + 8])[0]
-        if cid == b'fmt ':
+        if i + 8 + sz > len(b):
+            raise ValueError('truncated WAV chunk in ' + path)
+        if cid == b'fmt ' and sz >= 16:
             fmt = struct.unpack('<HHIIHH', b[i + 8:i + 24])
         if cid == b'data':
+            if fmt is None or fmt[1] == 0:
+                raise ValueError('missing or invalid fmt chunk in ' + path)
             d = b[i + 8:i + 8 + sz]
             assert fmt[0] == 3 and fmt[5] == 32, 'expected 32-bit float'
             return struct.unpack('<%df' % (len(d) // 4), d)[0::fmt[1]]
         i += 8 + sz + (sz & 1)
+    raise ValueError('missing data chunk in ' + path)
 
 
 def tone_amp(x, f, a, b):
@@ -71,6 +79,9 @@ def tone_amp(x, f, a, b):
 
 
 def main():
+    if len(sys.argv) < 2:
+        print('Usage: waveform_check.py <justeq_daw_test binary> [work_dir]', file=sys.stderr)
+        return 2
     host = sys.argv[1]
     work = sys.argv[2] if len(sys.argv) > 2 else os.path.abspath('waveform_check')
     if not os.path.exists(WAVEFORM):
@@ -78,20 +89,28 @@ def main():
     os.makedirs(os.path.join(work, 'out'), exist_ok=True)
 
     descs = {}
-    for line in run([host, '--describe']).stdout.splitlines():
+    desc_res = run([host, '--describe'])
+    if desc_res.returncode != 0:
+        print(desc_res.stderr); return 1
+    for line in desc_res.stdout.splitlines():
         m = re.search(r'<PLUGIN .*?/>', line)
         if m:
-            fmt = re.search(r'format="([^"]+)"', m.group(0)).group(1)
-            descs[fmt] = m.group(0)
-    known = open(KNOWN, newline='').read()
+            fmt_m = re.search(r'format="([^"]+)"', m.group(0))
+            if fmt_m:
+                descs[fmt_m.group(1)] = m.group(0)
+    with open(KNOWN, encoding='utf-8', newline='') as f:
+        known = f.read()
     if 'name="justEq"' not in known:
-        open(KNOWN + '.before-justEq.bak', 'w', newline='').write(known)
+        with open(KNOWN + '.before-justEq.bak', 'w', encoding='utf-8', newline='') as f:
+            f.write(known)
         nl = '\r\n' if '\r\n' in known else '\n'
         known = known.replace('</KNOWNPLUGINS>', ''.join('  ' + d + nl for d in descs.values()) + '</KNOWNPLUGINS>', 1)
-        open(KNOWN, 'w', newline='').write(known)
+        with open(KNOWN, 'w', encoding='utf-8', newline='') as f:
+            f.write(known)
         print('Registered justEq in Waveform\'s plug-in list (backup: %s.before-justEq.bak)' % KNOWN)
 
     wav = os.path.join(work, 'test.wav')
+    wav_attr = xml_escape(wav, {'"': '&quot;'})
     write_test_wav(wav)
     tracks = [('dry', None, None), ('vst3_lin', 'VST3', 'lin'), ('au_lin', 'AudioUnit', 'lin'), ('vst3_np', 'VST3', 'np'),
               ('au_spectral', 'AudioUnit', 'spectral'), ('vst3_linbell', 'VST3', 'linbell'), ('au_linbell', 'AudioUnit', 'linbell'),
@@ -106,7 +125,13 @@ def main():
     for name, fmt, setup in tracks:
         plug = ''
         if fmt:
-            lat, state = run([host, '--state', 'AU' if fmt == 'AudioUnit' else 'VST3', setup]).stdout.split()
+            if fmt not in descs:
+                print(f'FAILED: {fmt} descriptor missing from --describe', file=sys.stderr)
+                return 1
+            st_res = run([host, '--state', 'AU' if fmt == 'AudioUnit' else 'VST3', setup])
+            if st_res.returncode != 0:
+                print(st_res.stderr); return 1
+            lat, state = st_res.stdout.split()
             latency[name] = int(lat)
             d = descs[fmt]
             attr = lambda k: re.search(k + r'="([^"]*)"', d).group(1)
@@ -115,14 +140,15 @@ def main():
                     f'      <MODIFIERASSIGNMENTS/>\n    </PLUGIN>\n')
         body.append(
             f'  <TRACK id="{newid()}" name="{name}" height="60" mute="0" solo="0">\n    <MODIFIERS/>\n    <CLIPSLOTS/>\n'
-            f'    <AUDIOCLIP name="{name}" start="0.0" length="{SECS}" offset="0.0" id="{newid()}" source="{wav}" sync="0"'
+            f'    <AUDIOCLIP name="{name}" start="0.0" length="{SECS}" offset="0.0" id="{newid()}" source="{wav_attr}" sync="0"'
             f' elastiqueMode="0" pan="0.0" proxyAllowed="0" resamplingQuality="lagrange">\n'
             f'      <LOOPINFO numBeats="12" denominator="4" numerator="4" oneShot="0" bpm="0" rootNote="-1" inMarker="0" outMarker="-1"/>\n'
             f'      <AUTOMATIONCURVES/>\n    </AUDIOCLIP>\n{plug}'
             f'    <PLUGIN type="volume" id="{newid()}" enabled="1"/>\n'
             f'    <OUTPUTDEVICES>\n      <DEVICE name="(default audio output)"/>\n    </OUTPUTDEVICES>\n  </TRACK>\n')
     edit = os.path.join(work, 'justEq check.tracktionedit')
-    open(edit, 'w').write(EDIT_HEAD + ''.join(body) + '</EDIT>\n')
+    with open(edit, 'w', encoding='utf-8') as f:
+        f.write(EDIT_HEAD + ''.join(body) + '</EDIT>\n')
 
     r = run([WAVEFORM, 'render', edit, '-o', os.path.join(work, 'out'), '--separate-files', '--format', 'wav',
              '--sample-rate', str(SR), '--bit-depth', '32', '--no-tails', '--start', '0', '--end', str(SECS), '--force'])
