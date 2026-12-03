@@ -212,6 +212,7 @@ public:
     /** Offline rendering / tests: install the Linear Phase filter for the current parameters right away
         instead of waiting for the background designer and crossfade. Not real-time safe. */
     void finishLinearPhaseDesign();
+    bool isLinearPhaseSettled() const { return !firAvailable || (fir.isSettled() && !firDirty); }
 
     /** Process stereo (or mono when right == nullptr) audio in-place, with optional external sidechain. */
     BlockMeters process (float* left, float* right, std::size_t numSamples, const float* extScLeft = nullptr,
@@ -361,6 +362,8 @@ private:
 
     // Natural Phase 2x linear-phase oversampler (main L/R + optional ext SC L/R)
     HalfbandStage2x osMainL, osMainR, osScL, osScR;
+    std::array<double, 32> natScDelayL{}, natScDelayR{};
+    int natScWrite = 0;
     PhaseMode lastPhaseMode = PhaseMode::ZeroLatency;
 
     // Linear Phase: static curve FIR + delay lines that line the dynamic stage's sidechain and the

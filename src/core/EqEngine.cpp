@@ -97,8 +97,8 @@ double svfSectionMagSq (double g, double k, double m0, double m1, double m2, dou
                         bool analog = false) noexcept
 {
     // analog = true: the unwarped analog prototype (g from designSvfSection (..., prewarp = false))
-    const double w = analog ? std::numbers::pi * clampd (fHz, 1.0, 0.5 * rate) / rate
-                            : std::tan (std::numbers::pi * clampd (fHz, 1.0, 0.495 * rate) / rate);
+    const double w = analog ? std::numbers::pi * clampd (fHz, 0.0, 0.5 * rate) / rate
+                            : std::tan (std::numbers::pi * clampd (fHz, 0.0, 0.495 * rate) / rate);
     const double s = w / std::max (1.0e-12, g); // normalized analog frequency s/wc
     // H(j*s) = (m0*(1 - s^2 + j*k*s) + m1*(j*s) + m2) / ((1 - s^2) + j*k*s)
     const double denR = 1.0 - s * s;
@@ -163,8 +163,14 @@ void designMatchedSection (BandShape shape, double freqHz, double gainDb, double
 
     const double sB0 = std::sqrt (B0), sB1 = std::sqrt (B1);
     const double W = 0.5 * (sB0 + sB1);
-    const double b0 = 0.5 * (W + std::sqrt (std::max (0.0, W * W + B2)));
-    const double b2 = b0 > 1.0e-15 ? -B2 / (4.0 * b0) : 0.0;
+    if (W * W + B2 < 0.0 && shape == BandShape::Notch)
+    {
+        designSvfSection (shape, freqHz, gainDb, q, rate, gOut, kOut, m0, m1, m2);
+        return;
+    }
+    const double B2c = std::max (B2, -W * W);
+    const double b0 = 0.5 * (W + std::sqrt (std::max (0.0, W * W + B2c)));
+    const double b2 = W - b0;
     const double b1 = 0.5 * (sB0 - sB1);
 
     // Biquad -> TPT SVF: a1 = 2(g^2 - 1)/a0, a2 = (1 - kg + g^2)/a0, a0 = 1 + kg + g^2
@@ -233,13 +239,13 @@ double onePoleMagSq (double fcHz, double fHz, double rate, bool highPass, bool a
     {
         double b0, b1, p;
         onePoleCoeffs (fcHz, rate, highPass, matched, b0, b1, p);
-        const double c = std::cos (2.0 * std::numbers::pi * clampd (fHz, 1.0, 0.5 * rate) / rate);
+        const double c = std::cos (2.0 * std::numbers::pi * clampd (fHz, 0.0, 0.5 * rate) / rate);
         return (b0 * b0 + b1 * b1 + 2.0 * b0 * b1 * c) / std::max (1.0e-30, 1.0 + p * p - 2.0 * p * c);
     }
     const double g = analog ? clampd (fcHz, 10.0, 0.48 * rate)
                             : std::tan (std::numbers::pi * clampd (fcHz, 10.0, 0.48 * rate) / rate);
     const double w =
-        analog ? clampd (fHz, 1.0, 0.5 * rate) : std::tan (std::numbers::pi * clampd (fHz, 1.0, 0.495 * rate) / rate);
+        analog ? clampd (fHz, 0.0, 0.5 * rate) : std::tan (std::numbers::pi * clampd (fHz, 0.0, 0.495 * rate) / rate);
     const double r = w / std::max (1.0e-12, g);
     const double r2 = r * r;
     return highPass ? (r2 / (1.0 + r2)) : (1.0 / (1.0 + r2));
@@ -401,6 +407,9 @@ void EqEngine::reset()
     osMainR.reset();
     osScL.reset();
     osScR.reset();
+    natScDelayL.fill (0.0);
+    natScDelayR.fill (0.0);
+    natScWrite = 0;
     std::fill (dryDelayL.begin(), dryDelayL.end(), 0.0);
     std::fill (dryDelayR.begin(), dryDelayR.end(), 0.0);
     dryDelayWrite = 0;
@@ -475,6 +484,9 @@ void EqEngine::setParams (const EqParams& p, bool snap)
         osMainR.reset();
         osScL.reset();
         osScR.reset();
+        natScDelayL.fill (0.0);
+        natScDelayR.fill (0.0);
+        natScWrite = 0;
         std::fill (dryDelayL.begin(), dryDelayL.end(), 0.0);
         std::fill (dryDelayR.begin(), dryDelayR.end(), 0.0);
         dryDelayWrite = 0;
@@ -489,6 +501,9 @@ void EqEngine::setParams (const EqParams& p, bool snap)
     {
         spectralWasUsed = used;
         spectral.reset();
+        natScDelayL.fill (0.0);
+        natScDelayR.fill (0.0);
+        natScWrite = 0;
         std::fill (dryDelayL.begin(), dryDelayL.end(), 0.0);
         std::fill (dryDelayR.begin(), dryDelayR.end(), 0.0);
     }
@@ -794,6 +809,19 @@ BlockMeters EqEngine::process (float* left, float* right, std::size_t numSamples
     const double eqRate = naturalPhase ? (2.0 * sr) : sr;
     const int delaySamp = latencySamples();
     const int firLat = linearPhase ? fir.latency() : 0;
+    bool lpHasGainBand = false, lpHasCutBand = false;
+    if (linearPhase && target.character != Character::Clean)
+    {
+        for (const auto& bp : target.bands)
+        {
+            if (!bp.active || bp.bypass) continue;
+            if (shapeUsesGain (bp.shape) && std::fabs (bp.gainDb * target.gainScale) > 0.05f)
+                lpHasGainBand = true;
+            else if (!shapeUsesGain (bp.shape) && bp.shape != BandShape::AllPass)
+                lpHasCutBand = true;
+        }
+    }
+    const bool lpCharacterActive = linearPhase && target.character != Character::Clean && lpHasGainBand && !lpHasCutBand;
 
     const double dynSmooth = std::exp (-1.0 / std::max (1.0, 0.0026 * eqRate));
     const double autoBaseAlpha = std::exp (-1.0 / std::max (1.0, 2.5 * eqRate));
@@ -925,7 +953,7 @@ BlockMeters EqEngine::process (float* left, float* right, std::size_t numSamples
             firDelay[w + 3] = scR;
             const auto rd = (std::size_t) ((firDelayWrite - firLat) & firDelayMask) * 4;
             firDelayWrite = (firDelayWrite + 1) & firDelayMask;
-            if (target.character != Character::Clean)
+            if (lpCharacterActive)
             {
                 eqL += characterResidual (eqL - firDelay[rd], firSatX1[0]);
                 eqR += characterResidual (eqR - firDelay[rd + 1], firSatX1[1]);
@@ -956,9 +984,23 @@ BlockMeters EqEngine::process (float* left, float* right, std::size_t numSamples
 
         if (spectralWasUsed)
         {
-            const bool lin = linearPhase && !firDelay.empty();
-            const auto rd = (std::size_t) ((firDelayWrite - 1 - firLat) & firDelayMask) * 4;
-            spectral.process (eqL, eqR, lin ? firDelay[rd + 2] : scL, lin ? firDelay[rd + 3] : scR, hasExtSc);
+            double specScL = scL, specScR = scR;
+            if (linearPhase && !firDelay.empty())
+            {
+                const auto rd = (std::size_t) ((firDelayWrite - 1 - firLat) & firDelayMask) * 4;
+                specScL = firDelay[rd + 2];
+                specScR = firDelay[rd + 3];
+            }
+            else if (naturalPhase && hasExtSc)
+            {
+                natScDelayL[(std::size_t) natScWrite] = scL;
+                natScDelayR[(std::size_t) natScWrite] = scR;
+                const auto rd = (std::size_t) ((natScWrite - HalfbandStage2x::kLatencySamples) & 31);
+                specScL = natScDelayL[rd];
+                specScR = natScDelayR[rd];
+                natScWrite = (natScWrite + 1) & 31;
+            }
+            spectral.process (eqL, eqR, specScL, specScR, hasExtSc);
         }
 
         // Track peak live dynamic offset for UI visualization
