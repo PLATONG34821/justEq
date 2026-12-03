@@ -5,7 +5,9 @@
 #include "ModelWeights.h"
 #include "TargetCurves.h"
 
-#include <Eigen/Cholesky>
+#include <ceres/cost_function.h>
+#include <ceres/problem.h>
+#include <ceres/solver.h>
 #include <Eigen/Core>
 
 #include <algorithm>
@@ -188,99 +190,95 @@ void refineBandsLevenbergMarquardt (std::array<BandParams, kMaxBands>& bands, in
     const int nv = (int) vars.size();
     if (nv == 0) return;
 
-    auto getVar = [&] (const Var& v)
+    auto encode = [&] (const Var& v)
     {
         const auto& b = bands[(std::size_t) v.band];
-        return v.what == 0 ? std::log2 (b.freqHz) : (v.what == 1 ? b.gainDb : std::log2 (b.q));
+        return v.what == 0 ? std::log2 (double (b.freqHz))
+                           : v.what == 1 ? double (b.gainDb) : std::log2 (double (b.q));
     };
-    auto setVar = [&] (const Var& v, float x)
+    auto setVar = [] (BandParams& b, int what, double value)
     {
-        auto& b = bands[(std::size_t) v.band];
-        if (v.what == 0)
+        if (what == 0) b.freqHz = (float) std::exp2 (value);
+        else if (what == 1) b.gainDb = (float) value;
+        else b.q = (float) std::exp2 (value);
+    };
+    auto apply = [&] (const double* x)
+    {
+        for (int j = 0; j < nv; ++j)
         {
-            const bool shelf = b.shape == BandShape::LowShelf || b.shape == BandShape::HighShelf;
-            b.freqHz =
-                std::exp2 (clampf (x, std::log2 (shelf ? 40.0f : 30.0f), std::log2 (shelf ? 14000.0f : 16000.0f)));
+            const auto& v = vars[(std::size_t) j];
+            setVar (bands[(std::size_t) v.band], v.what, x[j]);
         }
-        else if (v.what == 1)
-            b.gainDb = clampf (x, -maxCutDb, maxBoostDb);
-        else
-            b.q = std::exp2 (clampf (x, std::log2 (0.35f), std::log2 (4.0f)));
     };
-    auto residuals = [&] (std::array<float, kThirdOctBands>& r)
+    auto evaluate = [&] (const double* x, double* errors, double* jacobian)
     {
+        apply (x);
         const auto resp = evalBandsAtThirdOct (bands, includeDyn);
-        float cost = 0.0f;
         for (std::size_t b = lo; b <= hi; ++b)
+            errors[b - lo] = weight[b] * (resp[b] - target[b]);
+        if (jacobian == nullptr) return true;
+
+        // Responses add in dB, so only the changed band contributes to a derivative.
+        for (int j = 0; j < nv; ++j)
         {
-            r[b] = weight[b] * (resp[b] - target[b]);
-            cost += r[b] * r[b];
+            const auto& v = vars[(std::size_t) j];
+            auto lower = bands[(std::size_t) v.band], upper = lower;
+            const double step = v.what == 1 ? 0.025 : 0.005;
+            setVar (lower, v.what, x[j] - step);
+            setVar (upper, v.what, x[j] + step);
+            const float dyn = includeDyn ? 0.45f * upper.dynRangeDb : 0.0f;
+            auto response = [dyn] (const BandParams& band, double f)
+            { return EqEngine::bandResponseDb (band, dyn, 1.0f, false, f, 48000.0, PhaseMode::ZeroLatency); };
+            for (std::size_t b = lo; b <= hi; ++b)
+                jacobian[(b - lo) * (std::size_t) nv + (std::size_t) j] =
+                    weight[b] * (response (upper, kThirdOctHz[b]) - response (lower, kThirdOctHz[b])) / (2.0 * step);
         }
-        return cost;
+        return true;
     };
 
-    std::array<float, kThirdOctBands> r{}, rTry{};
-    float cost = residuals (r);
-    float lambda = 1.0e-2f;
-    constexpr int m = (int) (hi - lo + 1);
-    Eigen::MatrixXd jacobian (m, nv), normal (nv, nv), damped (nv, nv);
-    Eigen::VectorXd gradient (nv), damping (nv), delta (nv);
-    Eigen::LDLT<Eigen::MatrixXd> solver (nv);
-    std::vector<float> x0 ((std::size_t) nv);
+    std::vector<double> values;
+    values.reserve ((std::size_t) nv);
+    for (const auto& v : vars) values.push_back (encode (v));
 
-    for (int iter = 0; iter < 40 && cost > 1.0e-4f; ++iter)
+    struct ReferenceCost final : ceres::CostFunction
     {
-        for (int j = 0; j < nv; ++j)
+        ReferenceCost (decltype (evaluate)& fn, int columns, int rows) : evaluateFn (fn)
         {
-            const float x = getVar (vars[(std::size_t) j]);
-            const float h = vars[(std::size_t) j].what == 1 ? 0.05f : 0.01f;
-            setVar (vars[(std::size_t) j], x + h);
-            residuals (rTry);
-            setVar (vars[(std::size_t) j], x);
-            for (int i = 0; i < m; ++i)
-                jacobian (i, j) = (rTry[lo + (std::size_t) i] - r[lo + (std::size_t) i]) / h;
+            mutable_parameter_block_sizes()->push_back (columns);
+            set_num_residuals (rows);
         }
-        const Eigen::Map<const Eigen::VectorXf> residual (r.data() + lo, m);
-        gradient.noalias() = jacobian.transpose() * residual.cast<double>();
-        normal.noalias() = jacobian.transpose() * jacobian;
-        damping = normal.diagonal().cwiseMax (1.0e-6);
-        for (int j = 0; j < nv; ++j)
-            x0[(std::size_t) j] = getVar (vars[(std::size_t) j]);
-
-        bool improved = false;
-        for (int tries = 0; tries < 6 && !improved; ++tries)
+        bool Evaluate (const double* const* x, double* errors, double** jacobians) const override
         {
-            // Damping makes the normal matrix positive definite even when bands overlap.
-            damped = normal;
-            damped.diagonal().noalias() += lambda * damping;
-            solver.compute (damped);
-            if (solver.info() != Eigen::Success || !(solver.vectorD().minCoeff() >= 1.0e-12))
-            {
-                lambda *= 8.0f;
-                continue;
-            }
-
-            delta = solver.solve (-gradient);
-            if (delta.allFinite())
-            {
-                for (int j = 0; j < nv; ++j)
-                    setVar (vars[(std::size_t) j], x0[(std::size_t) j] + static_cast<float> (delta (j)));
-                const float newCost = residuals (rTry);
-                if (newCost < cost)
-                {
-                    improved = true;
-                    cost = newCost;
-                    r = rTry;
-                    lambda = std::max (1.0e-5f, lambda * 0.3f);
-                    break;
-                }
-                for (int j = 0; j < nv; ++j)
-                    setVar (vars[(std::size_t) j], x0[(std::size_t) j]);
-            }
-            lambda *= 8.0f;
+            return evaluateFn (x[0], errors, jacobians != nullptr ? jacobians[0] : nullptr);
         }
-        if (!improved) break;
+        decltype (evaluate)& evaluateFn;
+    };
+    auto* cost = new ReferenceCost (evaluate, nv, (int) (hi - lo + 1));
+    ceres::Problem problem;
+    problem.AddResidualBlock (cost, nullptr, values.data());
+    for (int j = 0; j < nv; ++j)
+    {
+        const auto& v = vars[(std::size_t) j];
+        const auto shape = bands[(std::size_t) v.band].shape;
+        const bool shelf = shape == BandShape::LowShelf || shape == BandShape::HighShelf;
+        const double lower = v.what == 0 ? std::log2 (shelf ? 40.0 : 30.0)
+                            : v.what == 1 ? -maxCutDb : std::log2 (0.35);
+        const double upper = v.what == 0 ? std::log2 (shelf ? 14000.0 : 16000.0)
+                            : v.what == 1 ? maxBoostDb : std::log2 (4.0);
+        values[(std::size_t) j] = std::clamp (values[(std::size_t) j], lower, upper);
+        problem.SetParameterLowerBound (values.data(), j, lower);
+        problem.SetParameterUpperBound (values.data(), j, upper);
     }
+    const auto initial = values;
+    ceres::Solver::Options options;
+    options.linear_solver_type = ceres::DENSE_NORMAL_CHOLESKY;
+    options.function_tolerance = 1.0e-4;
+    options.max_num_iterations = 40;
+    options.initial_trust_region_radius = 100.0;
+    options.logging_type = ceres::SILENT;
+    ceres::Solver::Summary summary;
+    ceres::Solve (options, &problem, &summary);
+    apply ((summary.IsSolutionUsable() ? values : initial).data());
 
     for (const auto& v : vars)
     {

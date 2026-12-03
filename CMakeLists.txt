@@ -36,6 +36,7 @@ FetchContent_Declare(eigen
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     SOURCE_SUBDIR unused)
 FetchContent_MakeAvailable(eigen)
+include(cmake/ReferenceSolver.cmake)
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/Eigen-SOURCE.txt" CONTENT [=[
 This build uses Eigen @JUSTEQ_EIGEN_VERSION@ under the Mozilla Public License 2.0.
 The unmodified Eigen source is available at @JUSTEQ_EIGEN_SOURCE_URL@.
@@ -57,7 +58,7 @@ target_link_libraries(justeq_core INTERFACE juce::juce_dsp)
 target_include_directories(justeq_core SYSTEM PRIVATE "${eigen_SOURCE_DIR}")
 target_compile_definitions(justeq_core PRIVATE EIGEN_MPL2_ONLY)
 find_package(Threads REQUIRED)
-target_link_libraries(justeq_core PUBLIC Threads::Threads signalsmith-linear)
+target_link_libraries(justeq_core PUBLIC Threads::Threads signalsmith-linear PRIVATE Ceres::ceres)
 if(MSVC)
     target_compile_options(justeq_core PRIVATE /W4)
 else()
@@ -125,6 +126,8 @@ foreach(format IN LISTS JUSTEQ_FORMATS)
         COMMAND ${CMAKE_COMMAND} -E make_directory "${license_dir}"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${signalsmith-linear_SOURCE_DIR}/LICENSE.txt" "${license_dir}/Signalsmith-Linear-LICENSE.txt"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${JUSTEQ_CERES_LICENSE}" "${license_dir}/Ceres-LICENSE.txt"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${license_dir}/Eigen"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_BINARY_DIR}/Eigen-SOURCE.txt"
