@@ -60,7 +60,7 @@ if(APPLE)
 endif()
 
 juce_add_plugin(justEq
-    COMPANY_NAME "just"               # the family's name in DAWs, shared with justStem & justComp
+    COMPANY_NAME "just"               # the family's name in DAWs, shared across the just suite
     BUNDLE_ID "com.justeq.justeq"
     PLUGIN_MANUFACTURER_CODE Cvtl     # shared manufacturer code across the just family
     PLUGIN_CODE Je01

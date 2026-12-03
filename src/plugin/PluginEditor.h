@@ -11,7 +11,7 @@
 #include <array>
 #include <memory>
 
-/** The plug-in window (940 x 580). Shared dark-glass visual language with justStem & justComp:
+/** The plug-in window (940 x 580). Shared dark-glass visual language across the just suite:
       top bar   Presets, Undo/Redo, A/B, A>B | "justEq" | Learn, Auto-Gain, Bypass
       readout   INPUT / OUTPUT LUFS, PHASE mode | one-click Warning fix or Update notice
       hero      Full-width interactive EQ + dual-FFT Pre/Post/Ext-SC spectrum & collision canvas
