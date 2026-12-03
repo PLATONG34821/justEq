@@ -1107,5 +1107,108 @@ int main()
         }
     }
 
+    std::printf ("14. Regression: HF matched filters, mono/odd blocks, spectral SC, cold LP, narrowband\n");
+    {
+        // High-frequency matched filters preserve DC = 0 dB and track analog response near Nyquist
+        EqParams p;
+        p.phaseMode = PhaseMode::ZeroLatency;
+        p.bands[0] = { true, false, BandShape::HighShelf, 18000.0f, 24.0f, 0.71f, 1, BandStereo::Stereo };
+        const double dcShelf = measureSineGainDb (p, 20.0, 48000.0);
+        const double nyqShelf = measureSineGainDb (p, 23800.0, 48000.0);
+        check (std::abs (dcShelf) < 0.05 && std::abs (nyqShelf - 16.19) < 0.5,
+               "Zero Latency HighShelf +24 dB @ 18 kHz keeps DC=" + std::to_string (dcShelf) +
+                   " dB and Nyquist=" + std::to_string (nyqShelf) + " dB (analog 16.19 dB)");
+
+        EqParams cutP;
+        cutP.phaseMode = PhaseMode::ZeroLatency;
+        cutP.bands[0] = { true, false, BandShape::LowCut, 10000.0f, 0.0f, 0.283f, 1, BandStereo::Stereo };
+        const double dcCut = measureSineGainDb (cutP, 20.0, 48000.0);
+        const double passCut = measureSineGainDb (cutP, 22000.0, 48000.0);
+        check (dcCut < -60.0 && std::abs (passCut - (-5.06)) < 1.0,
+               "Zero Latency LowCut @ 10 kHz Q=0.283 attenuates DC (" + std::to_string (dcCut) +
+                   " dB) and matches analog passband (" + std::to_string (passCut) + " dB)");
+
+        EqParams notchP;
+        notchP.phaseMode = PhaseMode::ZeroLatency;
+        notchP.bands[0] = { true, false, BandShape::Notch, 20000.0f, 0.0f, 4.0f, 1, BandStereo::Stereo };
+        const double notchDeep = measureSineGainDb (notchP, 20000.0, 44100.0);
+        const double notchDc = measureSineGainDb (notchP, 50.0, 44100.0);
+        check (std::isfinite (notchDeep) && notchDeep < -40.0 && std::abs (notchDc) < 0.05,
+               "Zero Latency Notch @ 20 kHz / 44.1k stays finite and deep (" + std::to_string (notchDeep) + " dB)");
+
+        // Mono (right == nullptr) and odd block sizes
+        EqParams oddP;
+        oddP.bands[0] = { true, false, BandShape::Bell, 1000.0f, 6.0f, 1.0f, 1, BandStereo::Stereo, -6.0f, -20.0f, false,
+                          false, true };
+        EqEngine oddEq;
+        oddEq.prepare (48000.0);
+        oddEq.setParams (oddP, true);
+        bool allFinite = true;
+        for (int bsz : { 1, 7, 13, 257 })
+        {
+            std::vector<float> mono ((std::size_t) bsz, 0.1f);
+            for (int rep = 0; rep < 32; ++rep)
+            {
+                const auto m = oddEq.process (mono.data(), nullptr, (std::size_t) bsz);
+                allFinite = allFinite && std::isfinite (m.outputPeakDb);
+                for (float v : mono)
+                    allFinite = allFinite && std::isfinite (v);
+            }
+        }
+        check (allFinite, "Mono (right=nullptr) and odd block sizes (1, 7, 13, 257) stay finite");
+
+        // SpectralDynamics ext-SC: connected silent SC does not falsely trigger internal compression;
+        // disconnected SC falls back to internal detection.
+        EqParams scSpec;
+        scSpec.bands[0] = { true, false, BandShape::Bell, 1000.0f, 0.0f, 1.0f, 1, BandStereo::Stereo, -12.0f, -24.0f,
+                            false, true, true };
+        EqEngine scEq;
+        scEq.prepare (48000.0);
+        scEq.setParams (scSpec, true);
+        std::vector<float> toneL (4096), toneR (4096), zeroSc (4096, 0.0f);
+        for (std::size_t i = 0; i < 4096; ++i)
+        {
+            const float x = 0.4f * (float) std::sin (2.0 * std::numbers::pi * 1000.0 * (double) i / 48000.0);
+            toneL[i] = toneR[i] = x;
+        }
+        auto sl = toneL, srCh = toneR;
+        const auto mSilentSc = scEq.process (sl.data(), srCh.data(), 4096, zeroSc.data(), zeroSc.data());
+        auto il = toneL, irCh = toneR;
+        scEq.reset();
+        const auto mNoSc = scEq.process (il.data(), irCh.data(), 4096, nullptr, nullptr);
+        check (std::abs (mSilentSc.bandDynDb[0]) < 0.2f && mNoSc.bandDynDb[0] < -1.0f,
+               "Spectral Ext-SC stays unity when silent (" + std::to_string (mSilentSc.bandDynDb[0]) +
+                   " dB) and falls back when disconnected (" + std::to_string (mNoSc.bandDynDb[0]) + " dB)");
+
+        // Linear Phase + Spectral and Natural Phase + Spectral latency & offline cold start
+        EqParams lpSpec;
+        lpSpec.phaseMode = PhaseMode::LinearPhase;
+        lpSpec.linearRes = 1;
+        lpSpec.bands[0] = { true, false, BandShape::Bell, 1000.0f, 6.0f, 1.0f, 1, BandStereo::Stereo, -3.0f, -20.0f,
+                            true, false, true };
+        check (EqEngine::latencyFor (lpSpec, 48000.0) == 8704 + SpectralDynamics::latencyFor (48000.0),
+               "LinearPhase + Spectral reports combined latency");
+        lpSpec.phaseMode = PhaseMode::NaturalPhase;
+        check (EqEngine::latencyFor (lpSpec, 48000.0) == 23 + SpectralDynamics::latencyFor (48000.0),
+               "NaturalPhase + Spectral reports combined latency");
+
+        EqEngine coldLp;
+        coldLp.prepare (48000.0);
+        lpSpec.phaseMode = PhaseMode::LinearPhase;
+        lpSpec.bands[0].dynSpectral = false;
+        lpSpec.bands[0].dynRangeDb = 0.0f;
+        coldLp.setParams (lpSpec, false); // trigger async redesign
+        coldLp.finishLinearPhaseDesign();
+        check (coldLp.isLinearPhaseSettled(), "Offline cold-start LinearPhase settles immediately on demand");
+
+        // Narrowband profileFromBandDb
+        std::array<float, kThirdOctBands> narrow{};
+        narrow.fill (-120.0f);
+        narrow[16] = -12.0f; // 1 kHz single tone
+        const auto prof = AiEngine::profileFromBandDb (narrow);
+        check (prof.valid && std::abs (prof.bandRelDb[16]) < 1.0f,
+               "Narrowband profileFromBandDb stays valid for single strong band");
+    }
+
     return finishChecks();
 }

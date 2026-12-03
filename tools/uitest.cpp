@@ -19,6 +19,7 @@ using namespace justtest;
 #include <cstdio>
 #include <functional>
 #include <numbers>
+#include <thread>
 #include <vector>
 
 namespace
@@ -568,6 +569,35 @@ int main (int argc, char** argv)
         padsEd.reset();
         pads.reset();
         lead.reset();
+
+        // InstanceShare safety: NaN/Inf clamping, multi-byte UTF-8 boundary truncation & clean expiry
+        justeq::InstanceShare s1, s2;
+        if (s1.isAvailable() && s2.isAvailable())
+        {
+            std::array<float, justeq::InstanceShare::kBands> dirty{};
+            dirty.fill (std::numeric_limits<float>::quiet_NaN());
+            dirty[0] = std::numeric_limits<float>::infinity();
+            dirty[1] = -std::numeric_limits<float>::infinity();
+            dirty[2] = -18.0f;
+            const juce::String longUtf8 = juce::String::repeatedString (
+                juce::String::fromUTF8 ("\xe0\xb9\x80\xe0\xb8\x9e\xe0\xb8\xa5\xe0\xb8\x87"), 20);
+            s1.publish (longUtf8, dirty, true);
+            const auto peers = s2.peers();
+            bool foundClean = false;
+            for (const auto& peer : peers)
+            {
+                if (peer.name.isNotEmpty())
+                {
+                    bool allFin = true;
+                    for (float v : peer.bandDb)
+                        allFin = allFin && std::isfinite (v) && v >= -120.0f && v <= 24.0f;
+                    foundClean = allFin && peer.name.toRawUTF8() != nullptr &&
+                                 juce::CharPointer_UTF8::isValidString (peer.name.toRawUTF8(),
+                                                                        (int) peer.name.getNumBytesAsUTF8());
+                }
+            }
+            check (foundClean, "InstanceShare clamps non-finite bands and preserves valid UTF-8 truncation");
+        }
     }
 
     std::printf ("5. Interactive Band Add/Delete, Undo/Redo, A/B Slots, Warnings & UpdateCheck\n");
@@ -615,6 +645,63 @@ int main (int argc, char** argv)
     check (justeq::UpdateCheck::isNewer ("v0.1.0", "0.0.1") && !justeq::UpdateCheck::isNewer ("v0.0.1", "0.0.1") &&
                justeq::UpdateCheck::isNewer ("v0.10.0", "0.9.1") && !justeq::UpdateCheck::isNewer ("nightly", "0.0.1"),
            "UpdateCheck version comparison works cleanly");
+
+    // Concurrent off-thread setStateInformation + off-thread processor destruction while DispatchTimer ticks.
+    {
+        auto p1 = std::make_unique<justEqProcessor>();
+        auto p2 = std::make_unique<justEqProcessor>();
+        p1->prepareToPlay (48000.0, 512);
+        p2->prepareToPlay (48000.0, 512);
+        for (int ph : { 0, 1, 2 })
+        {
+            p1->setBandParam (0, "active", 1.0f, ph);
+            p1->setBandParam (0, "gain", 3.5f, ph);
+            p2->setBandParam (0, "active", 1.0f, ph);
+            p2->setBandParam (0, "gain", -4.5f, ph);
+        }
+        juce::MemoryBlock s1, s2;
+        p1->getStateInformation (s1);
+        p2->getStateInformation (s2);
+
+        std::thread tA ([&]
+        {
+            for (int i = 0; i < 10; ++i)
+                p1->setStateInformation (s1.getData(), (int) s1.getSize());
+        });
+        std::thread tB ([&]
+        {
+            for (int i = 0; i < 10; ++i)
+                p1->setStateInformation (s2.getData(), (int) s2.getSize());
+        });
+        tA.join();
+        tB.join();
+        pumpMs (100);
+        juce::AudioBuffer<float> buf (2, 512);
+        buf.clear();
+        juce::MidiBuffer midi;
+        p1->processBlock (buf, midi);
+        bool finite = true;
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < 512; ++i)
+                finite = finite && std::isfinite (buf.getSample (c, i));
+
+        for (int iter = 0; iter < 5; ++iter)
+        {
+            auto offProc = std::make_unique<justEqProcessor>();
+            offProc->prepareToPlay (48000.0, 512);
+            pumpMs (35);
+            std::atomic<bool> killed{ false };
+            std::thread killer ([dead = std::move (offProc), &killed]() mutable
+            {
+                dead.reset();
+                killed.store (true, std::memory_order_release);
+            });
+            justtest::waitFor ([&] { return killed.load (std::memory_order_acquire); }, 5000);
+            killer.join();
+        }
+        pumpMs (60);
+        check (finite, "concurrent off-thread setStateInformation and DispatchTimer teardown survive cleanly");
+    }
 
     editor.reset();
     proc2.reset();

@@ -86,6 +86,9 @@ void SpectralDynamics::reset()
         std::fill (v->begin(), v->end(), 0.0);
     std::fill (gainDb.begin(), gainDb.end(), 0.0);
     std::fill (power.begin(), power.end(), 0.0);
+    display.fill (0.0f);
+    for (auto& b : bands)
+        b.peakReduction = 0.0f;
     n = 0;
     sinceHop = 0;
 }
@@ -207,6 +210,7 @@ void SpectralDynamics::envelopeDb (const double* m, double* out) noexcept
 
 void SpectralDynamics::process (double& l, double& r, double scL, double scR, bool hasExtSc) noexcept
 {
+    lastHasExtSc = hasExtSc;
     const auto w = (std::size_t) (n & ringMask);
     inL[w] = l;
     inR[w] = r;
@@ -271,7 +275,7 @@ void SpectralDynamics::processFrame() noexcept
         envelopeDb (scratchDb.data(), e);
     }
 
-    if (anyExtSc)
+    if (anyExtSc && lastHasExtSc)
     {
         std::fill (specSc.begin(), specSc.end(), std::complex<double>{});
         for (int i = 0; i < frame; ++i)
@@ -294,6 +298,7 @@ void SpectralDynamics::processFrame() noexcept
     for (const auto& b : bands)
     {
         if (!b.on) continue;
+        const bool useExtSc = b.extSc && lastHasExtSc;
         const double* m = magDb.data() + (std::size_t) b.detLane * B;
         const double* e = env.data() + (std::size_t) b.detLane * B;
         for (std::size_t k = 1; k < B; ++k)
@@ -301,8 +306,11 @@ void SpectralDynamics::processFrame() noexcept
             const float wgt = b.weight[k];
             if (wgt < 0.01f) continue;
             double excess;
-            if (b.extSc) // spectral unmasking: duck the bins where the sidechain is strong against this track
+            if (useExtSc) // spectral unmasking: duck the bins where the sidechain is strong against this track
+            {
+                if (scMagDb[k] <= -70.0) continue;
                 excess = b.autoThresh ? scMagDb[k] - m[k] + 6.0 : scMagDb[k] - b.threshDb;
+            }
             else // resonance suppression: peaks standing out of the local envelope
             {
                 const double prominence = m[k] - e[k];

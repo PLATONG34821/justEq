@@ -4,18 +4,21 @@
 #include "../core/Analyzer.h"
 #include "../core/EqEngine.h"
 #include "../io/InstanceShare.h"
+#include "../io/UpdateCheck.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include <array>
 #include <atomic>
+#include <functional>
 #include <memory>
+#include <mutex>
+#include <thread>
 #include <vector>
 
 class justEqProcessor final : public juce::AudioProcessor,
                               public juce::ChangeBroadcaster,
                               private juce::AudioProcessorValueTreeState::Listener,
-                              private juce::AsyncUpdater,
                               private juce::Thread
 {
 public:
@@ -121,8 +124,13 @@ public:
     juce::String instanceName() const;
     void updateTrackProperties (const TrackProperties&) override;
 
-    /** Parametric Match Reference (message thread): fits 6-8 editable bands to match a reference file. */
+    /** Parametric Match Reference: fits 6-8 editable bands to match a reference file.
+        `matchReferenceAsync` runs decoding and fitting off the message thread. */
     juce::String matchReference (const juce::File& referenceAudio);
+    void matchReferenceAsync (const juce::File& referenceAudio, std::function<void (juce::String)> onDone);
+
+    void startUpdateCheck();
+    juce::String newerVersion() const;
 
     /** One actionable problem worth fixing right now, with a one-click fix (message thread). */
     struct Warning
@@ -158,7 +166,7 @@ public:
 
     // Factory presets exposed as host programs; program 0 is "Init".
     int getNumPrograms() override;
-    int getCurrentProgram() override { return currentProgram; }
+    int getCurrentProgram() override { return std::max (0, currentProgram); }
     void setCurrentProgram (int index) override;
     void selectFactoryPreset (int index);
     const juce::String getProgramName (int index) override;
@@ -198,10 +206,13 @@ private:
     };
 
     void run() override;
-    void handleAsyncUpdate() override;
+    void handleDispatchTick();
     void parameterChanged (const juce::String& parameterID, float newValue) override;
     void cancelLearnInternal();
     void updateLatency (bool always);
+    void applyIntensityUpdate();
+    juce::String analyzeReferenceFile (const juce::File& referenceAudio, const std::atomic<bool>* cancel,
+                                       justeq::SpectralProfile& outSpec) const;
     void selectFactoryPreset (int index, bool notifyHostProgram);
     void applyTreeUndoable (const juce::ValueTree& tree, const juce::String& transactionName, bool keepLearnAudio);
     justeq::EqParams readParams() const;
@@ -257,9 +268,13 @@ private:
     // Analyzer & AI state (owned by background thread)
     justeq::FeatureAnalyzer analyzer;
     std::atomic<uint64_t> learnGeneration{ 0 };
+    std::atomic<uint64_t> stateGeneration{ 0 };
     std::atomic<bool> stopWorker{ false };
     std::atomic<bool> latencyUpdatePending{ false };
     std::atomic<bool> intensityUpdatePending{ false };
+    std::atomic<bool> refMatchCancel{ false };
+    std::atomic<uint64_t> refMatchGeneration{ 0 };
+    std::thread refMatchThread;
     std::atomic<bool> learnResetRequested{ false };
     std::atomic<bool> learnFinishRequested{ false };
     std::atomic<bool> learningState{ false };
@@ -311,7 +326,36 @@ private:
     Warning heldWarning;
     juce::String currentPresetName{ "Init" };
     std::atomic<int> suppressIntensityCallback{ 0 };
-    std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>> (true);
+    juce::SharedResourcePointer<justeq::UpdateCheck> updates;
+
+    struct CallbackGuard
+    {
+        std::mutex mutex;
+        bool alive = true;
+    };
+    struct DispatchTimer final : private juce::Timer
+    {
+        DispatchTimer (std::shared_ptr<CallbackGuard> g, std::function<void()> onTick)
+            : guard (std::move (g)), tick (std::move (onTick))
+        {
+            startTimer (15);
+        }
+        ~DispatchTimer() override { stopTimer(); }
+        void timerCallback() override
+        {
+            const std::lock_guard<std::mutex> lock (guard->mutex);
+            if (!guard->alive)
+            {
+                stopTimer();
+                return;
+            }
+            tick();
+        }
+        std::shared_ptr<CallbackGuard> guard;
+        std::function<void()> tick;
+    };
+    std::shared_ptr<CallbackGuard> callbackGuard = std::make_shared<CallbackGuard>();
+    std::unique_ptr<DispatchTimer> dispatchTimer;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (justEqProcessor)
 };

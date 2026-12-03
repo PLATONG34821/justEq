@@ -49,7 +49,7 @@ public:
 private:
     struct Slot
     {
-        std::uint32_t seq; // odd while being written
+        std::uint32_t seq; // odd while being written / claimed
         std::uint32_t id;  // owner (0 = free)
         std::int64_t heartbeatMs;
         std::uint32_t nameWords[kNameWords];
@@ -62,12 +62,25 @@ private:
         std::uint32_t version;
         std::uint32_t reserved[14];
     };
+    static_assert (sizeof (Header) == 64);
+    static_assert (sizeof (Slot) == 192);
+    static_assert (std::atomic_ref<std::uint32_t>::is_always_lock_free);
+    static_assert (std::atomic_ref<std::int64_t>::is_always_lock_free);
+    static_assert (std::atomic_ref<float>::is_always_lock_free);
+    static_assert (offsetof (Slot, heartbeatMs) % std::atomic_ref<std::int64_t>::required_alignment == 0);
+    static_assert (offsetof (Slot, bandDb) % std::atomic_ref<float>::required_alignment == 0);
+
     static constexpr std::uint32_t kMagic = 0x6a455131; // "jEQ1"
+    static constexpr std::uint32_t kVersion = 1u;
     static constexpr std::int64_t kStaleMs = 2000;
 
     Slot* slots() const;
+    static bool isStale (std::int64_t nowMs, std::int64_t heartbeatMs);
+    static void writeSlotPayload (Slot& slot, const juce::String& name, const std::array<float, kBands>& bandDb,
+                                  bool active, std::int64_t nowMs);
     bool readSlot (int index, Peer& out, std::int64_t nowMs) const;
-    int claimSlot (std::int64_t nowMs);
+    int claimAndPublish (const juce::String& name, const std::array<float, kBands>& bandDb, bool active,
+                         std::int64_t nowMs);
 
     std::unique_ptr<juce::MemoryMappedFile> mapped;
     std::uint32_t selfId = 0;

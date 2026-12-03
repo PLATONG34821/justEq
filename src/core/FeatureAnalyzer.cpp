@@ -15,7 +15,7 @@ using namespace analysis;
 
 void FeatureAnalyzerCore::prepare (double sampleRate)
 {
-    sr = std::max (8000.0, sampleRate);
+    sr = std::isfinite (sampleRate) ? std::clamp (sampleRate, 8000.0, 768000.0) : 48000.0;
     samplesPerFrame = std::max (64, (int) std::round (sr * 0.010)); // 10 ms frames
     learnFrames.reserve (learnFrameLimit);
     setupFilters();
@@ -114,35 +114,37 @@ void FeatureAnalyzerCore::resetLearn() { learnFrames.clear(); }
 
 int FeatureAnalyzerCore::pushSamples (const float* left, const float* right, std::size_t numSamples)
 {
+    if (left == nullptr || numSamples == 0) return 0;
     int completed = 0;
     for (std::size_t i = 0; i < numSamples; ++i)
     {
-        const double l = std::isfinite (left[i]) ? (double) left[i] : 0.0;
-        const double r = right != nullptr ? (std::isfinite (right[i]) ? (double) right[i] : 0.0) : l;
+        const double l = std::isfinite (left[i]) ? std::clamp ((double) left[i], -1.0e6, 1.0e6) : 0.0;
+        const double r =
+            right != nullptr ? (std::isfinite (right[i]) ? std::clamp ((double) right[i], -1.0e6, 1.0e6) : 0.0) : l;
 
         const double kwL = kwHpL.process (kwShelfL.process (l));
         const double kwR = kwHpR.process (kwShelfR.process (r));
-        current.kWeightedMeanSq += (float) (kwL * kwL + kwR * kwR);
+        current.kWeightedMeanSq += kwL * kwL + kwR * kwR;
 
         const double rawSq = 0.5 * (l * l + r * r);
-        current.rawMeanSq += (float) rawSq;
-        current.peakLin = std::max (current.peakLin, (float) std::max (std::fabs (l), std::fabs (r)));
+        current.rawMeanSq += rawSq;
+        current.peakLin = std::max (current.peakLin, std::max (std::fabs (l), std::fabs (r)));
 
         const double mid = 0.5 * (l + r);
         const double side = 0.5 * (l - r);
-        current.midChanSq += (float) (mid * mid);
-        current.sideChanSq += (float) (side * side);
+        current.midChanSq += mid * mid;
+        current.sideChanSq += side * side;
 
         const double sub = lpSub.process (mid);
         const double midBand = bpMidLp.process (bpMidHp.process (mid));
         const double high = hpHigh.process (mid);
-        current.subSq += (float) (sub * sub);
-        current.midSq += (float) (midBand * midBand);
-        current.highSq += (float) (high * high);
+        current.subSq += sub * sub;
+        current.midSq += midBand * midBand;
+        current.highSq += high * high;
         for (std::size_t b = 0; b < SignalFeatures::kBands; ++b)
         {
             const double y = bandFilters[b].process (mid);
-            current.bandSq[b] += (float) (y * y);
+            current.bandSq[b] += y * y;
         }
         if ((mid >= 0.0) != (lastMid >= 0.0)) ++current.zeroCrossings;
         lastMid = mid;
@@ -158,22 +160,25 @@ int FeatureAnalyzerCore::pushSamples (const float* left, const float* right, std
 
 void FeatureAnalyzerCore::commitFrame()
 {
-    const float invN = 1.0f / (float) samplesPerFrame;
-    current.kWeightedMeanSq *= invN;
-    current.rawMeanSq *= invN;
-    current.subSq *= invN;
-    current.midSq *= invN;
-    current.highSq *= invN;
-    current.midChanSq *= invN;
-    current.sideChanSq *= invN;
-    for (auto& b : current.bandSq)
-        b *= invN;
+    const double invN = 1.0 / (double) samplesPerFrame;
+    FrameStats stats{};
+    stats.kWeightedMeanSq = (float) (current.kWeightedMeanSq * invN);
+    stats.rawMeanSq = (float) (current.rawMeanSq * invN);
+    stats.peakLin = (float) current.peakLin;
+    stats.subSq = (float) (current.subSq * invN);
+    stats.midSq = (float) (current.midSq * invN);
+    stats.highSq = (float) (current.highSq * invN);
+    stats.midChanSq = (float) (current.midChanSq * invN);
+    stats.sideChanSq = (float) (current.sideChanSq * invN);
+    for (std::size_t b = 0; b < SignalFeatures::kBands; ++b)
+        stats.bandSq[b] = (float) (current.bandSq[b] * invN);
+    stats.zeroCrossings = current.zeroCrossings;
 
-    ring[ringWrite] = current;
+    ring[ringWrite] = stats;
     ringWrite = (ringWrite + 1) % kRingSize;
     ringFilled = std::min (kRingSize, ringFilled + 1);
 
-    if (learnFrames.size() < learnFrameLimit && sqToDb (current.rawMeanSq) > -58.0f) learnFrames.push_back (current);
+    if (learnFrames.size() < learnFrameLimit && sqToDb (stats.rawMeanSq) > -58.0f) learnFrames.push_back (stats);
 
     current = {};
     sampleCountInFrame = 0;
@@ -206,7 +211,7 @@ float FeatureAnalyzerCore::recentLufs (int windowFrames) const
     for (std::size_t i = 0; i < n; ++i)
         sumKw += ring[(start + i) % kRingSize].kWeightedMeanSq;
     const double meanKw = sumKw / (double) n;
-    return meanKw > 1.0e-10 ? (float) (-0.691 + 10.0 * std::log10 (meanKw)) : -70.0f;
+    return std::max (-70.0f, (float) (-0.691 + 10.0 * std::log10 (std::max (1.0e-12, meanKw))));
 }
 
 float FeatureAnalyzerCore::recentPeakDb (int windowFrames) const

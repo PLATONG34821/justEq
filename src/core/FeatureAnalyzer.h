@@ -8,7 +8,7 @@
 
 namespace justeq
 {
-/** 14-dimensional audio descriptor extracted from a window of stereo audio.
+/** 26-dimensional audio descriptor extracted from a window of stereo audio.
     Shared identically between Python training (`scripts/train_model.py`),
     15-second Smart Learn (Option A), and Continuous Live Auto-Ride (Option C). */
 struct SignalFeatures
@@ -27,7 +27,7 @@ struct SignalFeatures
     float transientDensity = 2.0f; // 7: detected onsets per second
     float attackSharpness = 3.0f;  // 8: mean positive dB step on onset frames (dB / 10 ms)
     float decayRate = 1.5f;        // 9: mean negative dB step after peaks (dB / 10 ms)
-    float subEnergyRatio = 0.25f;  // 10: fraction of broadband energy < 120 Hz
+    float subEnergyRatio = 0.25f;  // 10: fraction of broadband energy < 150 Hz
     float midEnergyRatio = 0.50f;  // 11: fraction of broadband energy 250 - 3500 Hz
     float highEnergyRatio = 0.15f; // 12: fraction of broadband energy > 4000 Hz
     float stereoWidth = 0.10f;     // 13: sideEnergy / (midEnergy + sideEnergy + eps)
@@ -133,8 +133,24 @@ private:
             const double y = b0 * x + z1;
             z1 = b1 * x - a1 * y + z2;
             z2 = b2 * x - a2 * y;
+            if (std::fabs (z1) < 1.0e-25) z1 = 0.0;
+            if (std::fabs (z2) < 1.0e-25) z2 = 0.0;
             return y;
         }
+    };
+
+    struct FrameAccum
+    {
+        double kWeightedMeanSq = 0.0;
+        double rawMeanSq = 0.0;
+        double peakLin = 0.0;
+        double subSq = 0.0;
+        double midSq = 0.0;
+        double highSq = 0.0;
+        double midChanSq = 0.0;
+        double sideChanSq = 0.0;
+        std::array<double, SignalFeatures::kBands> bandSq{};
+        int zeroCrossings = 0;
     };
 
     void setupFilters();
@@ -144,7 +160,7 @@ private:
     double sr = 48000.0;
     int samplesPerFrame = 480; // 10 ms
     int sampleCountInFrame = 0;
-    FrameStats current{};
+    FrameAccum current{};
 
     BiquadD kwShelfL, kwShelfR, kwHpL, kwHpR;
     BiquadD lpSub, bpMidHp, bpMidLp, hpHigh;

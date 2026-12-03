@@ -62,8 +62,10 @@ bool readWavSegment (const fs::path& path, double startFrac, double seconds, Cli
         if (!in.read (id, 4) || !in.read (reinterpret_cast<char*> (&sz), 4)) return false;
         if (std::memcmp (id, "fmt ", 4) == 0)
         {
+            if (sz < 16 || sz > 65536u) return false;
             std::vector<char> f (sz);
-            if (sz < 16 || !in.read (f.data(), (std::streamsize) sz)) return false;
+            if (!in.read (f.data(), (std::streamsize) sz)) return false;
+            if ((sz & 1u) != 0 && !in.seekg (1, std::ios::cur)) return false;
             std::memcpy (&fmtTag, f.data(), 2);
             std::memcpy (&channels, f.data() + 2, 2);
             std::memcpy (&rate, f.data() + 4, 4);
@@ -72,14 +74,21 @@ bool readWavSegment (const fs::path& path, double startFrac, double seconds, Cli
         }
         else if (std::memcmp (id, "data", 4) == 0)
         {
+            constexpr uint32_t kMaxDataBytes = 512u * 1024u * 1024u;
+            const bool validFmt =
+                (fmtTag == 1 && (bits == 16 || bits == 24 || bits == 32)) || (fmtTag == 3 && bits == 32);
             const std::size_t bps = bits / 8, frameBytes = bps * channels;
-            if (rate == 0 || frameBytes == 0) return false;
+            if (!validFmt || rate < 8000u || rate > 384000u || channels == 0 || channels > 16 || frameBytes == 0 ||
+                sz == 0 || sz > kMaxDataBytes)
+                return false;
             const std::size_t frames = sz / frameBytes;
             const auto want = (std::size_t) (seconds * rate);
-            if (frames < want) return false;
+            if (want == 0 || frames < want) return false;
             const auto start = (std::size_t) (startFrac * (double) (frames - want));
-            in.seekg ((std::streamoff) (start * frameBytes), std::ios::cur);
-            std::vector<uint8_t> raw (want * frameBytes);
+            if (!in.seekg ((std::streamoff) (start * frameBytes), std::ios::cur)) return false;
+            const std::size_t rawBytes = want * frameBytes;
+            if (rawBytes > kMaxDataBytes) return false;
+            std::vector<uint8_t> raw (rawBytes);
             if (!in.read (reinterpret_cast<char*> (raw.data()), (std::streamsize) raw.size())) return false;
             auto sample = [&] (const uint8_t* s) -> float
             {
@@ -117,7 +126,9 @@ bool readWavSegment (const fs::path& path, double startFrac, double seconds, Cli
             return true;
         }
         else
-            in.seekg ((std::streamoff) (sz + (sz & 1u)), std::ios::cur);
+        {
+            if (!in.seekg ((std::streamoff) ((std::uint64_t) sz + (sz & 1u)), std::ios::cur)) return false;
+        }
     }
     return false;
 }
