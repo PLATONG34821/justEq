@@ -115,13 +115,13 @@ justEqEditor::justEqEditor (justEqProcessor& p) : AudioProcessorEditor (&p), pro
     updateButton.setVisible (false);
     updateButton.onClick = [this]
     {
-        const auto v = updates->newerVersion();
+        const auto v = proc.newerVersion();
         justeq::UpdateCheck::dismiss (v);
         justeq::UpdateCheck::releasePage().launchInDefaultBrowser();
         updateButton.setVisible (false);
         resized();
     };
-    updates->start();
+    proc.startUpdateCheck();
 
     // ---- Hero Canvas
     addAndMakeVisible (canvas);
@@ -506,17 +506,23 @@ void justEqEditor::chooseReference()
     juce::Component::SafePointer<justEqEditor> safe (this);
     referenceChooser = std::make_unique<juce::FileChooser> ("Choose a reference audio file", juce::File(),
                                                             "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg");
-    referenceChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                                   [safe] (const juce::FileChooser& fc)
-                                   {
-                                       if (safe == nullptr || !fc.getResult().existsAsFile()) return;
-                                       const auto msg = safe->proc.matchReference (fc.getResult());
-                                       safe->ensureValidSelection();
-                                       safe->refreshControls();
-                                       if (!msg.startsWith ("Matched "))
-                                           juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon,
-                                                                                   "Match Reference", msg);
-                                   });
+    referenceChooser->launchAsync (
+        juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [safe] (const juce::FileChooser& fc)
+        {
+            if (safe == nullptr || !fc.getResult().existsAsFile()) return;
+            safe->proc.matchReferenceAsync (
+                fc.getResult(),
+                [safe] (const juce::String& msg)
+                {
+                    if (safe == nullptr) return;
+                    safe->ensureValidSelection();
+                    safe->refreshControls();
+                    if (!msg.startsWith ("Matched "))
+                        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon,
+                                                                "Match Reference", msg, {}, safe.getComponent());
+                });
+        });
 }
 
 juce::String justEqEditor::unmaskTargetText() const
@@ -544,7 +550,12 @@ void justEqEditor::showUnmaskTargetMenu()
                         [safe, names] (int result)
                         {
                             if (safe == nullptr || result == 0) return;
-                            safe->proc.setUnmaskPeer (result == 1 ? juce::String() : names[result - 100]);
+                            if (result == 1)
+                                safe->proc.setUnmaskPeer (juce::String());
+                            else if (result >= 100 && result - 100 < names.size())
+                                safe->proc.setUnmaskPeer (names[result - 100]);
+                            else
+                                return;
                             safe->refreshControls();
                         });
 }
@@ -792,7 +803,8 @@ void justEqEditor::timerCallback()
         const float liveDyn = lastTel.bandDynDb[(std::size_t) selectedBand];
         const float inv = lastTel.params.invert ? -1.0f : 1.0f;
         const float scale = std::max (0.1f, lastTel.params.gainScale);
-        kGain->setEffectiveValue (juce::jlimit (-24.0f, 24.0f, b.gainDb + liveDyn / scale * inv),
+        const float effDyn = b.dynSpectral ? (liveDyn / scale) : (liveDyn / scale * inv);
+        kGain->setEffectiveValue (juce::jlimit (-24.0f, 24.0f, b.gainDb + effDyn),
                                   usesG && !b.bypass && !lastTel.params.bypass && std::fabs (liveDyn) > 0.08f);
         soloBandButton.setToggleState (lastTel.soloBand == selectedBand, juce::dontSendNotification);
     }
@@ -817,7 +829,7 @@ void justEqEditor::timerCallback()
         repaint (readoutArea);
     }
 
-    const auto newer = updates->newerVersion();
+    const auto newer = proc.newerVersion();
     const bool showUpdate = warning.text.isEmpty() && newer.isNotEmpty() && !justeq::UpdateCheck::wasDismissed (newer);
     if (showUpdate != updateButton.isVisible())
     {

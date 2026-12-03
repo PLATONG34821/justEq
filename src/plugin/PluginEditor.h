@@ -1,6 +1,5 @@
 #pragma once
 
-#include "../io/UpdateCheck.h"
 #include "PluginProcessor.h"
 #include "ui/EqCanvas.h"
 #include "ui/MixView.h"
@@ -79,7 +78,6 @@ private:
     // Readout alerts
     justeq::ui::PillButton warningButton;
     justeq::ui::PillButton updateButton;
-    juce::SharedResourcePointer<justeq::UpdateCheck> updates;
     justEqProcessor::Warning warning{};
 
     // Hero
