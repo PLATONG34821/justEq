@@ -63,7 +63,7 @@ private:
     {
         bool cross = false;                     // LR / RL terms present (any Mid / Side band)
         int taps = 0;                           // length this slot was designed for
-        std::vector<std::complex<double>> h[4]; // [filter][partition * (kBlock + 1) + bin]: LL, LR, RL, RR
+        std::vector<std::complex<double>> h[4]; // [filter][partition * kBlock + bin]: LL, LR, RL, RR
     };
 
     void design (const EqParams& p, Slot& out);
@@ -74,13 +74,14 @@ private:
 
     double sr = 48000.0;
     int taps = 0, parts = 0, maxParts = 0, resolution = 1;
-    Fft blockFft, partitionDesignFft; // 2 * kBlock, one plan per thread
-    std::array<Fft, 3> designFfts; // one per resolution
+    RealFft blockFft, partitionDesignFft; // 2 * kBlock, one plan per thread
+    std::array<RealFft, 3> designFfts; // one per resolution
 
     // Streaming state (audio thread)
     std::array<std::vector<double>, 2> inPrev, inCur, outCur, outFade;
-    std::array<std::vector<std::complex<double>>, 2> fdl; // [input][partition * (kBlock + 1) + bin]
-    std::vector<std::complex<double>> scratch, accA, accB;
+    std::array<std::vector<std::complex<double>>, 2> fdl; // [input][partition * kBlock + bin]
+    std::vector<double> scratch;
+    std::vector<std::complex<double>> accA, accB;
     int pos = 0, fdlHead = 0;
 
     // Two filter slots: one active, the other free / being designed / fading out

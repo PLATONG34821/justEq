@@ -6,6 +6,7 @@
 #include <cmath>
 #include <complex>
 #include <numbers>
+#include <numeric>
 
 namespace justeq
 {
@@ -20,20 +21,19 @@ SpectralProfile analyzeSpectrum (const float* left, const float* right, std::siz
     out.bandCrestDb.fill (0.0f);
 
     const double sr = std::max (8000.0, sampleRate);
-    constexpr int fftOrder = 12;
-    constexpr std::size_t kN = std::size_t (1) << fftOrder;
+    constexpr std::size_t kN = 4096;
     constexpr std::size_t kHop = 2048;
     constexpr std::size_t kBins = kN / 2;
     if (left == nullptr || numSamples < kN) return out;
 
-    std::vector<double> win (kN);
-    double winNorm = 0.0;
-    for (std::size_t i = 0; i < kN; ++i)
+    static const auto window = []
     {
-        win[i] = 0.5 * (1.0 - std::cos (2.0 * std::numbers::pi * (double) i / (double) kN));
-        winNorm += win[i] * win[i];
-    }
-    const double scale = 2.0 / (winNorm * (double) kN); // Parseval power scale for one-sided spectrum
+        std::array<double, kN> win{};
+        for (std::size_t i = 0; i < kN; ++i)
+            win[i] = 0.5 * (1.0 - std::cos (2.0 * std::numbers::pi * (double) i / (double) kN));
+        return win;
+    }();
+    static const double scale = 2.0 / (std::inner_product (window.begin(), window.end(), window.begin(), 0.0) * kN);
 
     const double binHz = sr / (double) kN;
     const double nyquist = 0.495 * sr;
@@ -58,8 +58,9 @@ SpectralProfile analyzeSpectrum (const float* left, const float* right, std::siz
 
     std::vector<double> avgBinPower (kBins, 0.0);
     std::array<std::vector<float>, kThirdOctBands> frameBandDb;
-    Fft fft (fftOrder);
-    std::vector<std::complex<double>> buf (kN);
+    thread_local RealFft fft (kN);
+    std::vector<double> frame (kN);
+    std::vector<std::complex<double>> buf (kBins);
     int activeFrames = 0;
 
     for (std::size_t pos = 0; pos + kN <= numSamples; pos += kHop)
@@ -73,12 +74,12 @@ SpectralProfile analyzeSpectrum (const float* left, const float* right, std::siz
             const double r = right != nullptr ? (std::isfinite (right[pos + i]) ? (double) right[pos + i] : 0.0) : l;
             const double m = 0.5 * (l + r);
             frameSq += m * m;
-            buf[i] = { m * win[i], 0.0 };
+            frame[i] = m * window[i];
         }
         frameSq /= (double) kN;
         if (sqToDb (frameSq) < -58.0f) continue;
 
-        fft.forward (buf.data());
+        fft.fft (frame.data(), buf.data());
         ++activeFrames;
 
         for (std::size_t k = 1; k < kBins; ++k)

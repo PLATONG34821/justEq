@@ -9,6 +9,13 @@
 
 namespace justeq
 {
+// Use the native real transform on Apple and the half-size complex implementation elsewhere.
+#if defined(SIGNALSMITH_USE_ACCELERATE)
+using RealFft = signalsmith::linear::Pow2RealFFT<double>;
+#else
+using RealFft = signalsmith::linear::RealFFT<double>;
+#endif
+
 /** In-place complex FFT with scratch allocated in init. Use a separate instance per thread. */
 class Fft
 {
