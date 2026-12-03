@@ -1,5 +1,6 @@
 #include "AnalysisMath.h"
 #include "Analyzer.h"
+#include "Fft.h"
 
 #include <algorithm>
 #include <cmath>
@@ -8,43 +9,7 @@
 
 namespace justeq
 {
-namespace
-{
 using namespace analysis;
-
-void fftRadix2 (std::vector<std::complex<double>>& a)
-{
-    const std::size_t n = a.size();
-    for (std::size_t i = 1, j = 0; i < n; ++i)
-    {
-        std::size_t bit = n >> 1;
-        for (; j & bit; bit >>= 1)
-            j ^= bit;
-        j ^= bit;
-        if (i < j) std::swap (a[i], a[j]);
-    }
-    for (std::size_t len = 2; len <= n; len <<= 1)
-    {
-        const double ang = -2.0 * std::numbers::pi / (double) len;
-        const std::complex<double> wlen (std::cos (ang), std::sin (ang));
-        for (std::size_t i = 0; i < n; i += len)
-        {
-            std::complex<double> w (1.0, 0.0);
-            const std::size_t half = len >> 1;
-            for (std::size_t j = 0; j < half; ++j)
-            {
-                const auto u = a[i + j];
-                const auto v = a[i + j + half] * w;
-                a[i + j] = u + v;
-                a[i + j + half] = u - v;
-                w *= wlen;
-            }
-        }
-    }
-}
-} // namespace
-
-
 
 SpectralProfile analyzeSpectrum (const float* left, const float* right, std::size_t numSamples, double sampleRate,
                                  const std::atomic<bool>* shouldStop)
@@ -55,7 +20,8 @@ SpectralProfile analyzeSpectrum (const float* left, const float* right, std::siz
     out.bandCrestDb.fill (0.0f);
 
     const double sr = std::max (8000.0, sampleRate);
-    constexpr std::size_t kN = 4096;
+    constexpr int fftOrder = 12;
+    constexpr std::size_t kN = std::size_t (1) << fftOrder;
     constexpr std::size_t kHop = 2048;
     constexpr std::size_t kBins = kN / 2;
     if (left == nullptr || numSamples < kN) return out;
@@ -92,6 +58,7 @@ SpectralProfile analyzeSpectrum (const float* left, const float* right, std::siz
 
     std::vector<double> avgBinPower (kBins, 0.0);
     std::array<std::vector<float>, kThirdOctBands> frameBandDb;
+    Fft fft (fftOrder);
     std::vector<std::complex<double>> buf (kN);
     int activeFrames = 0;
 
@@ -111,7 +78,7 @@ SpectralProfile analyzeSpectrum (const float* left, const float* right, std::siz
         frameSq /= (double) kN;
         if (sqToDb (frameSq) < -58.0f) continue;
 
-        fftRadix2 (buf);
+        fft.forward (buf.data());
         ++activeFrames;
 
         for (std::size_t k = 1; k < kBins; ++k)

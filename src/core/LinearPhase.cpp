@@ -73,6 +73,7 @@ void LinearPhaseFir::prepare (double sampleRate)
     maxParts = tapsFor (sr, 2) / kBlock;
     fadeBlocks = std::max (4, (int) std::round (0.042 * sr / (double) kBlock));
     blockFft.init (log2Int (2 * kBlock));
+    partitionDesignFft.init (log2Int (2 * kBlock));
     for (int r = 0; r < 3; ++r)
         designFfts[(std::size_t) r].init (log2Int (tapsFor (sr, r)));
 
@@ -210,7 +211,7 @@ void LinearPhaseFir::design (const EqParams& p, Slot& out)
 {
     const int res = std::clamp (p.linearRes, 0, 2);
     const int taps = tapsFor (sr, res), parts = taps / kBlock; // this design's length (may differ from the live one)
-    const auto& designFft = designFfts[(std::size_t) res];
+    auto& designFft = designFfts[(std::size_t) res];
     const int half = taps / 2;
     const auto nb = (std::size_t) (half + 1);
 
@@ -279,7 +280,7 @@ void LinearPhaseFir::design (const EqParams& p, Slot& out)
             std::fill (part.begin(), part.end(), std::complex<double>{});
             for (int i = 0; i < kBlock; ++i)
                 part[(std::size_t) i] = h[(std::size_t) (pi * kBlock + i)];
-            blockFft.forward (part.data());
+            partitionDesignFft.forward (part.data());
             std::copy_n (part.begin(), bins, dst.begin() + (std::ptrdiff_t) ((std::size_t) pi * bins));
         }
     }

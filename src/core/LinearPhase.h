@@ -74,7 +74,7 @@ private:
 
     double sr = 48000.0;
     int taps = 0, parts = 0, maxParts = 0, resolution = 1;
-    Fft blockFft;                  // 2 * kBlock
+    Fft blockFft, partitionDesignFft; // 2 * kBlock, one plan per thread
     std::array<Fft, 3> designFfts; // one per resolution
 
     // Streaming state (audio thread)

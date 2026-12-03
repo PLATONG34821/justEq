@@ -19,6 +19,14 @@ include(cmake/SuiteTargets.cmake)
 
 include(cmake/Packaging.cmake)
 
+# Match justStem's pinned FFT dependency.
+FetchContent_Declare(signalsmith-linear
+    URL https://codeload.github.com/Signalsmith-Audio/linear/tar.gz/refs/tags/0.6.4
+    URL_HASH SHA256=2cb10d84b96c626255ab46c4aa4c80f64ae532be487063cff6a08903c1445a56
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SYSTEM)
+FetchContent_MakeAvailable(signalsmith-linear)
+
 # ---------------------------------------------------------------- core: real-time DSP + analyzer + AI (no JUCE)
 add_library(justeq_core STATIC
     src/core/EqEngine.cpp
@@ -29,7 +37,7 @@ add_library(justeq_core STATIC
     src/core/SpectralDynamics.cpp)
 target_include_directories(justeq_core PUBLIC src/core)
 find_package(Threads REQUIRED)
-target_link_libraries(justeq_core PUBLIC Threads::Threads)
+target_link_libraries(justeq_core PUBLIC Threads::Threads signalsmith-linear)
 if(MSVC)
     target_compile_options(justeq_core PRIVATE /W4)
 else()
@@ -84,6 +92,21 @@ target_link_libraries(justEq PUBLIC
     juce::juce_recommended_config_flags
     juce::juce_recommended_lto_flags
     juce::juce_recommended_warning_flags)
+
+# Ship the notice alongside the binary, before signing or installing the bundle.
+foreach(format IN LISTS JUSTEQ_FORMATS)
+    set(plugin_target "justEq_${format}")
+    if(APPLE)
+        set(license_dir "$<TARGET_BUNDLE_CONTENT_DIR:${plugin_target}>/Resources")
+    else()
+        set(license_dir "$<TARGET_FILE_DIR:${plugin_target}>/../Resources")
+    endif()
+    add_custom_command(TARGET ${plugin_target} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${license_dir}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${signalsmith-linear_SOURCE_DIR}/LICENSE.txt" "${license_dir}/Signalsmith-Linear-LICENSE.txt"
+        VERBATIM)
+endforeach()
 
 option(JUSTEQ_INSTALL_PLUGINS "Install built plug-ins into the user's plug-in folders after building" ON)
 
