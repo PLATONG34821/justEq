@@ -9,19 +9,30 @@ function(justeq_package target)
     if(APPLE)
         set(bundle "$<TARGET_BUNDLE_DIR:${target}>")
         set(bundle_name "$<TARGET_BUNDLE_DIR_NAME:${target}>")
-        add_custom_command(TARGET ${target} POST_BUILD
-            COMMAND codesign --force --sign - "${bundle}"
-            VERBATIM)
+        set(resources "$<TARGET_BUNDLE_CONTENT_DIR:${target}>/Resources")
     else()
         get_target_property(format ${target} JUCE_TARGET_KIND_STRING)
         set(binary_dir "$<TARGET_FILE_DIR:${target}>")
+        set(resources "${binary_dir}")
         if(format STREQUAL "VST3")
             set(bundle "${binary_dir}/../..")
             set(bundle_name "${PROJECT_NAME}.vst3")
+            set(resources "${binary_dir}/../Resources")
         else()
             set(bundle "${binary_dir}")
             set(bundle_name "${PROJECT_NAME}")
         endif()
+    endif()
+
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${resources}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${neargye-semver_SOURCE_DIR}/LICENSE" "${resources}/Neargye-semver-LICENSE.txt"
+        VERBATIM)
+    if(APPLE)
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND codesign --force --sign - "${bundle}"
+            VERBATIM)
     endif()
 
     if(ARG_INSTALL_DIR)
