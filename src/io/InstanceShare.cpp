@@ -1,5 +1,7 @@
 #include "InstanceShare.h"
 
+#include "SupportPaths.h"
+
 #include <cstring>
 
 namespace justeq
@@ -7,32 +9,29 @@ namespace justeq
 namespace
 {
 template <typename T>
-T loadRelaxed (const T& v) { return std::atomic_ref<T> (const_cast<T&> (v)).load (std::memory_order_relaxed); }
+T loadRelaxed (const T& v)
+{
+    return std::atomic_ref<T> (const_cast<T&> (v)).load (std::memory_order_relaxed);
+}
 
 template <typename T>
-void storeRelaxed (T& v, T x) { std::atomic_ref<T> (v).store (x, std::memory_order_relaxed); }
+void storeRelaxed (T& v, T x)
+{
+    std::atomic_ref<T> (v).store (x, std::memory_order_relaxed);
+}
 } // namespace
 
-juce::File InstanceShare::defaultFile()
-{
-    auto dir = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
-#if JUCE_MAC
-    dir = dir.getChildFile ("Application Support");
-#endif
-    return dir.getChildFile ("justEq").getChildFile ("instances.shm");
-}
+juce::File InstanceShare::defaultFile() { return paths::supportRoot().getChildFile ("instances.shm"); }
 
 InstanceShare::InstanceShare (juce::File file)
 {
     const auto needed = (juce::int64) (sizeof (Header) + sizeof (Slot) * (std::size_t) kSlots);
-    if (! file.getParentDirectory().createDirectory())
-        return;
+    if (!file.getParentDirectory().createDirectory()) return;
     if (file.getSize() < needed)
     {
         // Only ever grow the file: another process may have it mapped.
         juce::FileOutputStream out (file);
-        if (! out.openedOk())
-            return;
+        if (!out.openedOk()) return;
         const auto missing = needed - out.getPosition();
         std::vector<char> zeros ((std::size_t) std::max<juce::int64> (0, missing), 0);
         out.write (zeros.data(), zeros.size());
@@ -81,16 +80,14 @@ int InstanceShare::claimSlot (std::int64_t nowMs)
         auto& slot = slots()[i];
         auto owner = loadRelaxed (slot.id);
         const bool stale = owner == 0 || nowMs - loadRelaxed (slot.heartbeatMs) > kStaleMs;
-        if (stale && std::atomic_ref<std::uint32_t> (slot.id).compare_exchange_strong (owner, selfId))
-            return i;
+        if (stale && std::atomic_ref<std::uint32_t> (slot.id).compare_exchange_strong (owner, selfId)) return i;
     }
     return -1;
 }
 
 void InstanceShare::publish (const juce::String& name, const std::array<float, kBands>& bandDb, bool active)
 {
-    if (mapped == nullptr)
-        return;
+    if (mapped == nullptr) return;
     const auto nowMs = (std::int64_t) juce::Time::currentTimeMillis();
 
     int s = selfSlot.load (std::memory_order_relaxed);
@@ -100,8 +97,7 @@ void InstanceShare::publish (const juce::String& name, const std::array<float, k
     {
         s = claimSlot (nowMs);
         selfSlot.store (s, std::memory_order_relaxed);
-        if (s < 0)
-            return;
+        if (s < 0) return;
     }
 
     auto& slot = slots()[s];
@@ -110,11 +106,13 @@ void InstanceShare::publish (const juce::String& name, const std::array<float, k
     seq.store (start, std::memory_order_relaxed);
     std::atomic_thread_fence (std::memory_order_release);
 
-    std::uint32_t words[kNameWords] {};
+    std::uint32_t words[kNameWords]{};
     const auto utf8 = name.toRawUTF8();
     std::memcpy (words, utf8, std::min<std::size_t> (std::strlen (utf8), sizeof (words) - 1));
-    for (int w = 0; w < kNameWords; ++w) storeRelaxed (slot.nameWords[w], words[w]);
-    for (int b = 0; b < kBands; ++b) storeRelaxed (slot.bandDb[b], bandDb[(std::size_t) b]);
+    for (int w = 0; w < kNameWords; ++w)
+        storeRelaxed (slot.nameWords[w], words[w]);
+    for (int b = 0; b < kBands; ++b)
+        storeRelaxed (slot.bandDb[b], bandDb[(std::size_t) b]);
     storeRelaxed (slot.active, active ? 1u : 0u);
     storeRelaxed (slot.heartbeatMs, nowMs);
 
@@ -128,19 +126,18 @@ bool InstanceShare::readSlot (int index, Peer& out, std::int64_t nowMs) const
     for (int attempt = 0; attempt < 4; ++attempt)
     {
         const auto before = seq.load (std::memory_order_acquire);
-        if ((before & 1u) != 0u)
-            continue;
+        if ((before & 1u) != 0u) continue;
         out.id = loadRelaxed (slot.id);
         const auto hb = loadRelaxed (slot.heartbeatMs);
-        std::uint32_t words[kNameWords + 1] {};
-        for (int w = 0; w < kNameWords; ++w) words[w] = loadRelaxed (slot.nameWords[w]);
-        for (int b = 0; b < kBands; ++b) out.bandDb[(std::size_t) b] = loadRelaxed (slot.bandDb[b]);
+        std::uint32_t words[kNameWords + 1]{};
+        for (int w = 0; w < kNameWords; ++w)
+            words[w] = loadRelaxed (slot.nameWords[w]);
+        for (int b = 0; b < kBands; ++b)
+            out.bandDb[(std::size_t) b] = loadRelaxed (slot.bandDb[b]);
         out.active = loadRelaxed (slot.active) != 0u;
         std::atomic_thread_fence (std::memory_order_acquire);
-        if (seq.load (std::memory_order_relaxed) != before)
-            continue;
-        if (out.id == 0 || nowMs - hb > kStaleMs)
-            return false;
+        if (seq.load (std::memory_order_relaxed) != before) continue;
+        if (out.id == 0 || nowMs - hb > kStaleMs) return false;
         reinterpret_cast<char*> (words)[sizeof (std::uint32_t) * kNameWords - 1] = 0;
         out.name = juce::String::fromUTF8 (reinterpret_cast<const char*> (words));
         return true;
@@ -151,15 +148,13 @@ bool InstanceShare::readSlot (int index, Peer& out, std::int64_t nowMs) const
 std::vector<InstanceShare::Peer> InstanceShare::peers() const
 {
     std::vector<Peer> result;
-    if (mapped == nullptr)
-        return result;
+    if (mapped == nullptr) return result;
     const auto nowMs = (std::int64_t) juce::Time::currentTimeMillis();
     const int self = selfSlot.load (std::memory_order_relaxed);
     for (int i = 0; i < kSlots; ++i)
     {
         Peer p;
-        if (i != self && readSlot (i, p, nowMs) && p.id != selfId)
-            result.push_back (std::move (p));
+        if (i != self && readSlot (i, p, nowMs) && p.id != selfId) result.push_back (std::move (p));
     }
     return result;
 }

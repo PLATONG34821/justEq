@@ -34,7 +34,7 @@ private:
     {
         juce::String name;
         bool active = false;
-        std::array<float, justeq::kThirdOctBands> hidesThem {}, hidesUs {};
+        std::array<float, justeq::kThirdOctBands> hidesThem{}, hidesUs{};
         int worstBand = -1;
         float worstScore = 0.0f;
     };

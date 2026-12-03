@@ -28,15 +28,13 @@ double besselI0 (double x)
 int log2Int (int n)
 {
     int o = 0;
-    while ((1 << o) < n) ++o;
+    while ((1 << o) < n)
+        ++o;
     return o;
 }
 } // namespace
 
-LinearPhaseFir::~LinearPhaseFir()
-{
-    stopWorker();
-}
+LinearPhaseFir::~LinearPhaseFir() { stopWorker(); }
 
 int LinearPhaseFir::tapsFor (double sampleRate, int res)
 {
@@ -48,8 +46,7 @@ int LinearPhaseFir::tapsFor (double sampleRate, int res)
 void LinearPhaseFir::setResolution (int res) noexcept
 {
     res = std::clamp (res, 0, 2);
-    if (res == resolution || taps == 0)
-        return;
+    if (res == resolution || taps == 0) return;
     resolution = res;
     taps = tapsFor (sr, res);
     parts = taps / kBlock;
@@ -105,7 +102,7 @@ void LinearPhaseFir::prepare (double sampleRate)
     requested.store (0);
     designed.store (0);
     installed.store (0);
-    designNow (EqParams {});
+    designNow (EqParams{});
     reset();
     worker = std::thread ([this] { workerLoop(); });
 }
@@ -117,7 +114,7 @@ void LinearPhaseFir::reset()
         std::fill (inPrev[(std::size_t) c].begin(), inPrev[(std::size_t) c].end(), 0.0);
         std::fill (inCur[(std::size_t) c].begin(), inCur[(std::size_t) c].end(), 0.0);
         std::fill (outCur[(std::size_t) c].begin(), outCur[(std::size_t) c].end(), 0.0);
-        std::fill (fdl[(std::size_t) c].begin(), fdl[(std::size_t) c].end(), std::complex<double> {});
+        std::fill (fdl[(std::size_t) c].begin(), fdl[(std::size_t) c].end(), std::complex<double>{});
     }
     pos = 0;
     fdlHead = 0;
@@ -130,11 +127,9 @@ void LinearPhaseFir::reset()
 
 bool LinearPhaseFir::request (const EqParams& p)
 {
-    if (pending == nullptr)
-        return false;
+    if (pending == nullptr) return false;
     std::unique_lock<std::mutex> lk (requestLock, std::try_to_lock);
-    if (! lk.owns_lock())
-        return false; // the designer is copying the previous request; try again next block
+    if (!lk.owns_lock()) return false; // the designer is copying the previous request; try again next block
     *pending = p;
     requested.fetch_add (1);
     lk.unlock();
@@ -162,24 +157,22 @@ void LinearPhaseFir::designNow (const EqParams& p)
 
 bool LinearPhaseFir::isSettled() const
 {
-    return installed.load() == requested.load() && ! fading.load() && ready.load() < 0;
+    return installed.load() == requested.load() && !fading.load() && ready.load() < 0;
 }
 
 void LinearPhaseFir::workerLoop()
 {
-    while (! quit.load())
+    while (!quit.load())
     {
         EqParams p;
         unsigned v = 0;
         {
             std::unique_lock<std::mutex> lk (requestLock);
-            wake.wait_for (lk, std::chrono::milliseconds (50), [this] {
-                return quit.load() || (requested.load() != designed.load() && ready.load() < 0 && ! fading.load());
-            });
-            if (quit.load())
-                break;
-            if (requested.load() == designed.load() || ready.load() >= 0 || fading.load())
-                continue;
+            wake.wait_for (
+                lk, std::chrono::milliseconds (50), [this]
+                { return quit.load() || (requested.load() != designed.load() && ready.load() < 0 && !fading.load()); });
+            if (quit.load()) break;
+            if (requested.load() == designed.load() || ready.load() >= 0 || fading.load()) continue;
             p = *pending;
             v = requested.load();
         }
@@ -207,20 +200,24 @@ void LinearPhaseFir::design (const EqParams& p, Slot& out)
     bool cross = false;
     for (const auto& b : p.bands)
     {
-        if (! b.active || b.bypass || b.shape == BandShape::AllPass)
-            continue;
-        auto& g = b.stereo == BandStereo::Left ? gL : b.stereo == BandStereo::Right ? gR
-                : b.stereo == BandStereo::Mid ? gM : b.stereo == BandStereo::Side ? gS : gSt;
+        if (!b.active || b.bypass || b.shape == BandShape::AllPass) continue;
+        auto& g = b.stereo == BandStereo::Left    ? gL
+                  : b.stereo == BandStereo::Right ? gR
+                  : b.stereo == BandStereo::Mid   ? gM
+                  : b.stereo == BandStereo::Side  ? gS
+                                                  : gSt;
         cross = cross || b.stereo == BandStereo::Mid || b.stereo == BandStereo::Side;
         for (std::size_t k = 0; k < nb; ++k)
         {
             const double f = std::max (1.0, (double) k * sr / (double) taps);
-            g[k] *= std::pow (10.0, 0.05 * EqEngine::bandResponseDb (b, 0.0f, p.gainScale, p.invert, f, sr, PhaseMode::LinearPhase));
+            g[k] *= std::pow (
+                10.0, 0.05 * EqEngine::bandResponseDb (b, 0.0f, p.gainScale, p.invert, f, sr, PhaseMode::LinearPhase));
         }
     }
 
     std::vector<double> resp[4];
-    for (auto& r : resp) r.assign (nb, 0.0);
+    for (auto& r : resp)
+        r.assign (nb, 0.0);
     for (std::size_t k = 0; k < nb; ++k)
     {
         const double a = cross ? 0.5 * (gM[k] + gS[k]) : 1.0;
@@ -240,9 +237,9 @@ void LinearPhaseFir::design (const EqParams& p, Slot& out)
     for (int f = 0; f < 4; ++f)
     {
         auto& dst = out.h[(std::size_t) f];
-        if (! cross && (f == kLR || f == kRL))
+        if (!cross && (f == kLR || f == kRL))
         {
-            std::fill (dst.begin(), dst.end(), std::complex<double> {});
+            std::fill (dst.begin(), dst.end(), std::complex<double>{});
             continue;
         }
         // Real, even spectrum -> real zero-phase impulse; centre it at taps/2 and window it
@@ -260,7 +257,7 @@ void LinearPhaseFir::design (const EqParams& p, Slot& out)
         // Partition into kBlock-tap pieces, each zero-padded to 2 * kBlock for overlap-save
         for (int pi = 0; pi < parts; ++pi)
         {
-            std::fill (part.begin(), part.end(), std::complex<double> {});
+            std::fill (part.begin(), part.end(), std::complex<double>{});
             for (int i = 0; i < kBlock; ++i)
                 part[(std::size_t) i] = h[(std::size_t) (pi * kBlock + i)];
             blockFft.forward (part.data());
@@ -288,7 +285,7 @@ void LinearPhaseFir::accumulate (const Slot& s, int filter, int input, std::comp
 void LinearPhaseFir::processBlock() noexcept
 {
     const auto bins = (std::size_t) (kBlock + 1);
-    if (! fading.load (std::memory_order_relaxed) && ready.load (std::memory_order_acquire) >= 0)
+    if (!fading.load (std::memory_order_relaxed) && ready.load (std::memory_order_acquire) >= 0)
     {
         const int r = ready.load();
         if (slots[(std::size_t) r].taps != taps)
@@ -320,15 +317,16 @@ void LinearPhaseFir::processBlock() noexcept
             scratch[(std::size_t) (kBlock + i)] = inCur[(std::size_t) c][(std::size_t) i];
         }
         blockFft.forward (scratch.data());
-        std::copy_n (scratch.begin(), bins, fdl[(std::size_t) c].begin() + (std::ptrdiff_t) ((std::size_t) fdlHead * bins));
+        std::copy_n (scratch.begin(), bins,
+                     fdl[(std::size_t) c].begin() + (std::ptrdiff_t) ((std::size_t) fdlHead * bins));
         std::swap (inPrev[(std::size_t) c], inCur[(std::size_t) c]);
     }
 
-    auto render = [&] (const Slot& s, int outCh, std::vector<std::complex<double>>& acc, std::vector<double>& dst) {
-        std::fill (acc.begin(), acc.end(), std::complex<double> {});
+    auto render = [&] (const Slot& s, int outCh, std::vector<std::complex<double>>& acc, std::vector<double>& dst)
+    {
+        std::fill (acc.begin(), acc.end(), std::complex<double>{});
         accumulate (s, outCh == 0 ? kLL : kRR, outCh, acc.data());
-        if (s.cross)
-            accumulate (s, outCh == 0 ? kLR : kRL, 1 - outCh, acc.data());
+        if (s.cross) accumulate (s, outCh == 0 ? kLR : kRL, 1 - outCh, acc.data());
         for (std::size_t k = 0; k < bins; ++k)
             scratch[k] = acc[k];
         for (std::size_t k = 1; k < (std::size_t) kBlock; ++k)
@@ -342,7 +340,7 @@ void LinearPhaseFir::processBlock() noexcept
     const bool valid = slots[(std::size_t) active.load()].taps == taps;
     for (int c = 0; c < 2; ++c)
     {
-        if (! valid)
+        if (!valid)
         {
             std::fill (outCur[(std::size_t) c].begin(), outCur[(std::size_t) c].end(), 0.0);
             continue;
@@ -355,8 +353,8 @@ void LinearPhaseFir::processBlock() noexcept
             for (int i = 0; i < kBlock; ++i)
             {
                 const double t = (double) (fadeBlock * kBlock + i + 1) / total;
-                outCur[(std::size_t) c][(std::size_t) i] = t * outCur[(std::size_t) c][(std::size_t) i]
-                                                         + (1.0 - t) * outFade[(std::size_t) c][(std::size_t) i];
+                outCur[(std::size_t) c][(std::size_t) i] = t * outCur[(std::size_t) c][(std::size_t) i] +
+                                                           (1.0 - t) * outFade[(std::size_t) c][(std::size_t) i];
             }
         }
     }

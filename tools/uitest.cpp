@@ -1,3 +1,6 @@
+#include "UiTest.h"
+#include "StateChecks.h"
+using namespace justtest;
 // justeq_uitest <output_folder>: drives the real justEq processor & editor without a DAW.
 // Renders Retina PNG screenshots and verifies:
 // - Editor geometry (940 x 580), Zero Latency (0 smp) & Natural Phase (23 smp) PDC
@@ -8,7 +11,9 @@
 // - Linear Phase & Spectral-band PDC, Analog Character, multi-instance spectrum sharing & Smart Unmask vs an instance
 #include "../src/plugin/PluginEditor.h"
 #include "../src/plugin/PluginProcessor.h"
+#include "../src/io/SupportPaths.h"
 
+#include "Check.h"
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -18,53 +23,22 @@
 
 namespace
 {
-int failures = 0;
 
-void check (bool ok, const juce::String& what)
-{
-    std::printf ("  [%s] %s\n", ok ? "ok" : "FAIL", what.toRawUTF8());
-    if (! ok) ++failures;
-}
 
-void snapshot (juce::Component& c, const juce::File& f)
-{
-    auto img = c.createComponentSnapshot (c.getLocalBounds(), true, 2.0f);
-    f.deleteFile();
-    juce::FileOutputStream out (f);
-    juce::PNGImageFormat().writeImageToStream (img, out);
-    std::printf ("  snapshot %s\n", f.getFullPathName().toRawUTF8());
-}
 
-void pumpMs (int ms)
-{
-    juce::MessageManager::getInstance()->runDispatchLoopUntil (ms);
-}
+
 
 // UI state follows the editor's timers; slow CI runners need longer than a fixed pump
-bool waitFor (const std::function<bool()>& ready, int timeoutMs = 2000)
-{
-    for (int w = 0; ! ready() && w < timeoutMs; w += 20)
-        pumpMs (20);
-    return ready();
-}
 
-template <typename T>
-T* findChild (juce::Component& parent, const std::function<bool (T&)>& pred = {})
-{
-    for (auto* c : parent.getChildren())
-        if (auto* t = dynamic_cast<T*> (c); t != nullptr && (! pred || pred (*t)))
-            return t;
-    return nullptr;
-}
 
-juce::Button* findButton (juce::Component& parent, const juce::String& name)
-{
-    return findChild<juce::Button> (parent, [&] (juce::Button& b) { return b.getName() == name; });
-}
+
+
+
 
 justeq::ui::ChoiceMenu* findMenu (juce::Component& parent, const juce::String& paramId)
 {
-    return findChild<justeq::ui::ChoiceMenu> (parent, [&] (justeq::ui::ChoiceMenu& m) { return m.getName() == paramId; });
+    return findChild<justeq::ui::ChoiceMenu> (parent,
+                                              [&] (justeq::ui::ChoiceMenu& m) { return m.getName() == paramId; });
 }
 
 struct TrackSynth
@@ -92,18 +66,17 @@ struct TrackSynth
 
             // Pink-ish broadband bed + harmonic voice body
             lpState = 0.88 * lpState + 0.12 * rnd();
-            double v = 0.35 * lpState
-                     + 0.32 * std::sin (2.0 * std::numbers::pi * f0 * t)
-                     + 0.24 * std::sin (2.0 * std::numbers::pi * 2.0 * f0 * t)
-                     + 0.18 * std::sin (2.0 * std::numbers::pi * 3.0 * f0 * t)
-                     + 0.14 * std::sin (2.0 * std::numbers::pi * 5.0 * f0 * t)
-                     + 0.09 * std::sin (2.0 * std::numbers::pi * 8.0 * f0 * t)
-                     + 0.05 * rnd();
+            double v = 0.35 * lpState + 0.32 * std::sin (2.0 * std::numbers::pi * f0 * t) +
+                       0.24 * std::sin (2.0 * std::numbers::pi * 2.0 * f0 * t) +
+                       0.18 * std::sin (2.0 * std::numbers::pi * 3.0 * f0 * t) +
+                       0.14 * std::sin (2.0 * std::numbers::pi * 5.0 * f0 * t) +
+                       0.09 * std::sin (2.0 * std::numbers::pi * 8.0 * f0 * t) + 0.05 * rnd();
 
             // Subtle 42 Hz rumble + resonant 3.2 kHz ring
             v += 0.18 * std::sin (2.0 * std::numbers::pi * 42.0 * t);
             if (addHarshResonance)
-                v += 0.34 * std::sin (2.0 * std::numbers::pi * 3200.0 * t) * (0.5 + 0.5 * std::sin (2.0 * std::numbers::pi * 2.7 * t));
+                v += 0.34 * std::sin (2.0 * std::numbers::pi * 3200.0 * t) *
+                     (0.5 + 0.5 * std::sin (2.0 * std::numbers::pi * 2.7 * t));
 
             const float sL = (float) (v * env * gain);
             const float sR = (float) ((v * 0.94 + 0.06 * lpState) * env * gain);
@@ -120,10 +93,10 @@ struct TrackSynth
             const double t = scPhase / sr;
             scPhase += 1.0;
             const double gate = (std::fmod (t, 0.8) < 0.55) ? 1.0 : 0.05;
-            const double v = (0.45 * std::sin (2.0 * std::numbers::pi * 1250.0 * t)
-                            + 0.38 * std::sin (2.0 * std::numbers::pi * 2800.0 * t)
-                            + 0.25 * std::sin (2.0 * std::numbers::pi * 500.0 * t)
-                            + 0.10 * rnd()) * gate * gain;
+            const double v = (0.45 * std::sin (2.0 * std::numbers::pi * 1250.0 * t) +
+                              0.38 * std::sin (2.0 * std::numbers::pi * 2800.0 * t) +
+                              0.25 * std::sin (2.0 * std::numbers::pi * 500.0 * t) + 0.10 * rnd()) *
+                             gate * gain;
             l[i] = (float) v;
             if (r != nullptr) r[i] = (float) (v * 0.96);
         }
@@ -139,18 +112,21 @@ int main (int argc, char** argv)
         return 2;
     }
 
-   #if defined (_WIN32)
+#if defined(_WIN32)
     _putenv_s ("JUSTEQ_NO_UPDATE_CHECK", "1");
-   #else
+#else
     setenv ("JUSTEQ_NO_UPDATE_CHECK", "1", 1);
-   #endif
+#endif
 
     juce::ScopedJuceInitialiser_GUI gui;
+    checkWaitHelpers();
     const juce::File outDir = juce::File::getCurrentWorkingDirectory().getChildFile (juce::String::fromUTF8 (argv[1]));
     outDir.createDirectory();
 
     auto proc = std::make_unique<justEqProcessor>();
     proc->prepareToPlay (48000.0, 512);
+    checkStateSanitation (*proc, "output_gain");
+
     std::unique_ptr<justEqEditor> editor (dynamic_cast<justEqEditor*> (proc->createEditor()));
 
     std::printf ("1. Editor Geometry, Pages & Natural Phase PDC\n");
@@ -196,9 +172,11 @@ int main (int argc, char** argv)
         snapshot (*editor, outDir.getChildFile ("7-output-page.png"));
         tame->setValueNotifyingHost (0.0f);
         pumpMs (60);
-        check (withTame == justeq::LinearPhaseFir::latencyFor (48000.0) + justeq::SpectralDynamics::latencyFor (48000.0)
-                   && proc->getLatencySamples() == justeq::LinearPhaseFir::latencyFor (48000.0),
-               "Tame adds the Spectral stage's PDC on top of Linear Phase (" + juce::String (withTame) + " smp) and removes it at Off");
+        check (withTame ==
+                       justeq::LinearPhaseFir::latencyFor (48000.0) + justeq::SpectralDynamics::latencyFor (48000.0) &&
+                   proc->getLatencySamples() == justeq::LinearPhaseFir::latencyFor (48000.0),
+               "Tame adds the Spectral stage's PDC on top of Linear Phase (" + juce::String (withTame) +
+                   " smp) and removes it at Off");
     }
     characterMenu->select (0);
     phaseMenu->select (0); // back to Zero Latency
@@ -249,16 +227,17 @@ int main (int argc, char** argv)
     check (proc->isLearning() && learnBtn->getButtonText() == "Finish", "after >3 s Learn offers Finish");
     learnBtn->triggerClick();
     int waitMs = 0;
-    for (; (proc->isLearning() || ! proc->hasLearnedModel()) && waitMs < 5000; waitMs += 40)
+    for (; (proc->isLearning() || !proc->hasLearnedModel()) && waitMs < 5000; waitMs += 40)
         pumpMs (40);
-    check (! proc->isLearning() && proc->hasLearnedModel(),
+    check (!proc->isLearning() && proc->hasLearnedModel(),
            "Finish completes immediately even while DAW transport is paused (" + juce::String (waitMs) + " ms)");
 
     // Full 15 s auto-complete Smart Learn
     learnBtn->triggerClick();
     pumpMs (60);
     int blocksFed = 0;
-    for (int stallMs = 0; proc->isLearning() && proc->getTelemetry().learnProgress < 1.0f && blocksFed < 2000 && stallMs < 10000;)
+    for (int stallMs = 0;
+         proc->isLearning() && proc->getTelemetry().learnProgress < 1.0f && blocksFed < 2000 && stallMs < 10000;)
     {
         // Feeding is faster than real time; let the learn worker catch up so slow CI runners don't overshoot 15 s
         if (blocksFed * 512.0 / 48000.0 - proc->getTelemetry().learnProgress * 15.0 > 0.3)
@@ -275,7 +254,7 @@ int main (int argc, char** argv)
     for (int w = 0; proc->isLearning() && w < 5000; w += 50)
         pumpMs (50);
     const double heardSec = blocksFed * 512.0 / 48000.0;
-    check (! proc->isLearning() && heardSec > 14.5 && heardSec < 16.5,
+    check (!proc->isLearning() && heardSec > 14.5 && heardSec < 16.5,
            "Smart Learn auto-completes after " + juce::String (heardSec, 1) + " s of active audio");
 
     // Verify Smart Learn created editable bands + dynamic resonance cut + plain-English explanation
@@ -286,12 +265,17 @@ int main (int argc, char** argv)
     for (int i = 0; i < justeq::kMaxBands; ++i)
     {
         const auto& b = learnedTel.params.bands[(std::size_t) i];
-        if (! b.active) continue;
+        if (!b.active) continue;
         ++activeBands;
-        if (b.dynRangeDb < -1.0f) { hasDynCut = true; dynBandIdx = i; }
+        if (b.dynRangeDb < -1.0f)
+        {
+            hasDynCut = true;
+            dynBandIdx = i;
+        }
     }
     check (activeBands >= 2 && hasDynCut && proc->explanation().isNotEmpty(),
-           "Smart Learn built " + juce::String (activeBands) + " bands incl. dynamic cut: \"" + proc->explanation() + "\"");
+           "Smart Learn built " + juce::String (activeBands) + " bands incl. dynamic cut: \"" + proc->explanation() +
+               "\"");
 
     // Feed live audio so spectrum + dynamic curve settle cleanly for screenshots
     if (dynBandIdx >= 0) editor->selectBand (dynBandIdx);
@@ -310,13 +294,16 @@ int main (int argc, char** argv)
     findButton (*editor, "page Band")->triggerClick();
 
     // Test AI Intensity scaling (100% -> 140%)
-    const float dynBefore = dynBandIdx >= 0 ? proc->getTelemetry().params.bands[(std::size_t) dynBandIdx].dynRangeDb : 0.0f;
+    const float dynBefore =
+        dynBandIdx >= 0 ? proc->getTelemetry().params.bands[(std::size_t) dynBandIdx].dynRangeDb : 0.0f;
     if (auto* inten = proc->parameters().getParameter ("intensity"))
         inten->setValueNotifyingHost (inten->convertTo0to1 (140.0f));
     pumpMs (120);
-    const float dynAfter = dynBandIdx >= 0 ? proc->getTelemetry().params.bands[(std::size_t) dynBandIdx].dynRangeDb : 0.0f;
+    const float dynAfter =
+        dynBandIdx >= 0 ? proc->getTelemetry().params.bands[(std::size_t) dynBandIdx].dynRangeDb : 0.0f;
     check (dynBandIdx >= 0 && std::fabs (dynAfter) > std::fabs (dynBefore) + 0.3f,
-           "140% AI Intensity scales learned dynamic range (" + juce::String (dynBefore, 1) + " -> " + juce::String (dynAfter, 1) + " dB)");
+           "140% AI Intensity scales learned dynamic range (" + juce::String (dynBefore, 1) + " -> " +
+               juce::String (dynAfter, 1) + " dB)");
 
     std::printf ("3. Dynamic EQ Animation, Factory Presets, User Presets & DAW State Round-Trip\n");
     int vpIdx = -1;
@@ -332,7 +319,7 @@ int main (int argc, char** argv)
         if (b % 10 == 0) pumpMs (20);
     }
     pumpMs (80);
-    check (vpIdx > 0 && proc->presetName() == "Vocal Presence" && ! proc->hasLearnedModel(),
+    check (vpIdx > 0 && proc->presetName() == "Vocal Presence" && !proc->hasLearnedModel(),
            "Factory preset Vocal Presence loads cleanly and clears stale learned flag");
     snapshot (*editor, outDir.getChildFile ("4-dynamic-eq.png"));
 
@@ -343,16 +330,19 @@ int main (int argc, char** argv)
     proc2->prepareToPlay (44100.0, 256);
     proc2->setStateInformation (state.getData(), (int) state.getSize());
     pumpMs (60);
-    check (proc2->presetName() == "Vocal Presence"
-               && proc2->getTelemetry().params.bands[0].active
-               && proc2->getTelemetry().params.bands[0].shape == justeq::BandShape::LowCut,
+    check (proc2->presetName() == "Vocal Presence" && proc2->getTelemetry().params.bands[0].active &&
+               proc2->getTelemetry().params.bands[0].shape == justeq::BandShape::LowCut,
            "DAW state save/reload restores bands, shapes, and preset name");
 
-    const auto userPreset = outDir.getChildFile ("uitest.jeqpreset");
+    const auto isolatedRoot = justeq::paths::dataOverride();
+    const auto userPreset = (isolatedRoot == juce::File() ? outDir : proc->userPresetFolder())
+                                .getChildFile ("uitest.jeqpreset");
+    if (isolatedRoot != juce::File())
+        check (userPreset.isAChildOf (isolatedRoot), "Default user presets stay inside JUSTEQ_DATA_DIR");
     check (proc->saveUserPreset (userPreset), "User preset saved to " + userPreset.getFileName());
     proc->selectFactoryPreset (0); // Init
     pumpMs (40);
-    check (! proc->getTelemetry().params.bands[0].active, "Init preset resets all bands to inactive");
+    check (!proc->getTelemetry().params.bands[0].active, "Init preset resets all bands to inactive");
     check (proc->loadUserPreset (userPreset) && proc->getTelemetry().params.bands[0].active,
            "Loading .jeqpreset restores saved bands");
     userPreset.deleteFile();
@@ -368,9 +358,14 @@ int main (int argc, char** argv)
         editor->showPage (justEqEditor::Page::Band);
         pumpMs (40);
         juce::Button* spectralToggle = nullptr;
-        waitFor ([&] { spectralToggle = findButton (*editor, "Spectral");
-                       return spectralToggle != nullptr && spectralToggle->isVisible() && spectralToggle->isEnabled(); });
-        check (spectralToggle != nullptr && spectralToggle->isVisible() && spectralToggle->isEnabled(), "Spectral toggle on the Band page");
+        waitFor (
+            [&]
+            {
+                spectralToggle = findButton (*editor, "Spectral");
+                return spectralToggle != nullptr && spectralToggle->isVisible() && spectralToggle->isEnabled();
+            });
+        check (spectralToggle != nullptr && spectralToggle->isVisible() && spectralToggle->isEnabled(),
+               "Spectral toggle on the Band page");
         spectralToggle->triggerClick();
         pumpMs (60);
         const int withSpectral = proc->getLatencySamples();
@@ -386,9 +381,10 @@ int main (int argc, char** argv)
         snapshot (*editor, outDir.getChildFile ("9-spectral-band.png"));
         spectralToggle->triggerClick();
         pumpMs (60);
-        check (withSpectral == justeq::SpectralDynamics::latencyFor (48000.0) && proc->getLatencySamples() == 0 && liveSpectral < -0.5f,
-               "Spectral band adds " + juce::String (withSpectral) + " smp PDC while on (live reduction "
-                   + juce::String (liveSpectral, 1) + " dB), 0 when off");
+        check (withSpectral == justeq::SpectralDynamics::latencyFor (48000.0) && proc->getLatencySamples() == 0 &&
+                   liveSpectral < -0.5f,
+               "Spectral band adds " + juce::String (withSpectral) + " smp PDC while on (live reduction " +
+                   juce::String (liveSpectral, 1) + " dB), 0 when off");
         proc->deleteBand (sb);
         pumpMs (40);
     }
@@ -406,11 +402,12 @@ int main (int argc, char** argv)
         juce::AudioBuffer<float> scBlock (4, 512);
         scProc->startLearn();
         pumpMs (40);
-        auto addRegister = [] (juce::AudioBuffer<float>& buf, double& ph) {
+        auto addRegister = [] (juce::AudioBuffer<float>& buf, double& ph)
+        {
             for (int i = 0; i < buf.getNumSamples(); ++i, ph += 1.0)
             {
-                const float v = (float) (0.16 * std::sin (2.0 * std::numbers::pi * 1250.0 * ph / 48000.0)
-                                       + 0.10 * std::sin (2.0 * std::numbers::pi * 2650.0 * ph / 48000.0));
+                const float v = (float) (0.16 * std::sin (2.0 * std::numbers::pi * 1250.0 * ph / 48000.0) +
+                                         0.10 * std::sin (2.0 * std::numbers::pi * 2650.0 * ph / 48000.0));
                 buf.getWritePointer (0)[i] += v;
                 buf.getWritePointer (1)[i] += v;
             }
@@ -425,7 +422,7 @@ int main (int argc, char** argv)
             if (b % 16 == 0) pumpMs (12);
         }
         scProc->finishLearn();
-        for (int w = 0; (scProc->isLearning() || ! scProc->hasLearnedModel()) && w < 5000; w += 40)
+        for (int w = 0; (scProc->isLearning() || !scProc->hasLearnedModel()) && w < 5000; w += 40)
             pumpMs (40);
 
         // Pump live colliding audio so collision haze + dynamic unmasking ribbon render cleanly
@@ -454,15 +451,16 @@ int main (int argc, char** argv)
         const auto shm = juce::File::createTempFile ("shm");
         {
             justeq::InstanceShare a (shm), b (shm);
-            std::array<float, justeq::InstanceShare::kBands> bands {};
+            std::array<float, justeq::InstanceShare::kBands> bands{};
             bands.fill (-40.0f);
             bands[17] = -12.0f;
             a.publish ("Lead Vox", bands, true);
             b.publish ("Pads", bands, false);
             justeq::InstanceShare::Peer seen;
             const auto bPeers = b.peers();
-            check (a.isAvailable() && bPeers.size() == 1 && b.findPeer ("Lead Vox", seen)
-                       && std::abs (seen.bandDb[17] + 12.0f) < 1.0e-4f && seen.active && a.peers().size() == 1 && ! a.peers()[0].active,
+            check (a.isAvailable() && bPeers.size() == 1 && b.findPeer ("Lead Vox", seen) &&
+                       std::abs (seen.bandDb[17] + 12.0f) < 1.0e-4f && seen.active && a.peers().size() == 1 &&
+                       !a.peers()[0].active,
                    "Memory-mapped slots: each instance sees the other's live spectrum, never itself");
         }
         {
@@ -486,12 +484,13 @@ int main (int argc, char** argv)
         juce::AudioBuffer<float> leadBuf (2, 512), padBuf (2, 512);
         TrackSynth leadSynth, padSynth;
         double padRegPhase = 0.0;
-        auto padsWithRegister = [&] {
+        auto padsWithRegister = [&]
+        {
             padSynth.fillBlock (padBuf.getWritePointer (0), padBuf.getWritePointer (1), 512, 0.5f, false);
             for (int i = 0; i < 512; ++i, padRegPhase += 1.0) // pads sit right in the lead's 1.25 / 2.65 kHz register
             {
-                const float v = (float) (0.16 * std::sin (2.0 * std::numbers::pi * 1250.0 * padRegPhase / 48000.0)
-                                       + 0.10 * std::sin (2.0 * std::numbers::pi * 2650.0 * padRegPhase / 48000.0));
+                const float v = (float) (0.16 * std::sin (2.0 * std::numbers::pi * 1250.0 * padRegPhase / 48000.0) +
+                                         0.10 * std::sin (2.0 * std::numbers::pi * 2650.0 * padRegPhase / 48000.0));
                 padBuf.getWritePointer (0)[i] += v;
                 padBuf.getWritePointer (1)[i] += v;
             }
@@ -516,7 +515,7 @@ int main (int argc, char** argv)
             if (b % 8 == 0) pumpMs (10);
         }
         pads->finishLearn();
-        for (int w = 0; (pads->isLearning() || ! pads->hasLearnedModel()) && w < 5000; w += 40)
+        for (int w = 0; (pads->isLearning() || !pads->hasLearnedModel()) && w < 5000; w += 40)
             pumpMs (40);
         for (int b = 0; b < 40; ++b)
         {
@@ -531,7 +530,7 @@ int main (int argc, char** argv)
         const auto tel = pads->getTelemetry();
         bool selfTriggeredCut = false;
         for (const auto& b : tel.params.bands)
-            if (b.active && ! b.dynExtSc && b.dynRangeDb < -1.0f && std::abs (b.gainDb) < 0.05f) selfTriggeredCut = true;
+            if (b.active && !b.dynExtSc && b.dynRangeDb < -1.0f && std::abs (b.gainDb) < 0.05f) selfTriggeredCut = true;
         check (peerListed && tel.peerActive && selfTriggeredCut && pads->statusLine().contains ("vs Lead Vox"),
                "Smart Unmask vs another instance: \"" + pads->statusLine() + "\" -> \"" + pads->explanation() + "\"");
         padsEd->showPage (justEqEditor::Page::Ai);
@@ -560,11 +559,12 @@ int main (int argc, char** argv)
         check (mixView != nullptr && mixView->isVisible() && mix.selfActive && clash1250 > 3.0f,
                "Mix page lists Lead Vox with a 1.25 kHz collision (score " + juce::String (clash1250, 1) + ")");
         snapshot (*padsEd, outDir.getChildFile ("10-mix-page.png"));
-        mixView->mouseDown (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), { 60.0f, 36.0f },
-                                              {}, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, mixView, mixView, juce::Time::getCurrentTime(),
-                                              { 60.0f, 36.0f }, juce::Time::getCurrentTime(), 1, false));
+        mixView->mouseDown (juce::MouseEvent (
+            juce::Desktop::getInstance().getMainMouseSource(), { 60.0f, 36.0f }, {}, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+            mixView, mixView, juce::Time::getCurrentTime(), { 60.0f, 36.0f }, juce::Time::getCurrentTime(), 1, false));
         pumpMs (40);
-        check (pads->getUnmaskPeer().isEmpty(), "Clicking the targeted row on the Mix page returns Unmask to the External Sidechain");
+        check (pads->getUnmaskPeer().isEmpty(),
+               "Clicking the targeted row on the Mix page returns Unmask to the External Sidechain");
         padsEd.reset();
         pads.reset();
         lead.reset();
@@ -582,8 +582,8 @@ int main (int argc, char** argv)
     proc->setBandParam (added, "gain", -6.0f, 1);
     proc->setBandParam (added, "gain", -6.0f, 2);
     pumpMs (120);
-    check (proc->getActiveAbSlot() == 1
-               && std::abs (proc->getTelemetry().params.bands[(std::size_t) added].gainDb + 6.0f) < 0.15f,
+    check (proc->getActiveAbSlot() == 1 &&
+               std::abs (proc->getTelemetry().params.bands[(std::size_t) added].gainDb + 6.0f) < 0.15f,
            "Slot B holds independent -6.0 dB gain");
     proc->undo();
     pumpMs (40);
@@ -595,8 +595,8 @@ int main (int argc, char** argv)
            "Redo reapplies -6.0 dB gain");
     findButton (*editor, "A/B")->triggerClick(); // back to Slot A (+4.5 dB)
     pumpMs (60);
-    check (proc->getActiveAbSlot() == 0
-               && std::abs (proc->getTelemetry().params.bands[(std::size_t) added].gainDb - 4.5f) < 0.15f,
+    check (proc->getActiveAbSlot() == 0 &&
+               std::abs (proc->getTelemetry().params.bands[(std::size_t) added].gainDb - 4.5f) < 0.15f,
            "A/B toggle switches cleanly back to Slot A (+4.5 dB)");
 
     // Warning & one-click fix
@@ -612,16 +612,13 @@ int main (int argc, char** argv)
                "Clipping warning (\"" + w.text + "\") lowers Output trim via one-click fix");
     }
 
-    check (justeq::UpdateCheck::isNewer ("v0.1.0", "0.0.1")
-               && ! justeq::UpdateCheck::isNewer ("v0.0.1", "0.0.1")
-               && justeq::UpdateCheck::isNewer ("v0.10.0", "0.9.1")
-               && ! justeq::UpdateCheck::isNewer ("nightly", "0.0.1"),
+    check (justeq::UpdateCheck::isNewer ("v0.1.0", "0.0.1") && !justeq::UpdateCheck::isNewer ("v0.0.1", "0.0.1") &&
+               justeq::UpdateCheck::isNewer ("v0.10.0", "0.9.1") && !justeq::UpdateCheck::isNewer ("nightly", "0.0.1"),
            "UpdateCheck version comparison works cleanly");
 
     editor.reset();
     proc2.reset();
     proc.reset();
 
-    std::printf ("%s\n", failures == 0 ? "ALL PASSED" : (juce::String (failures) + " FAILED").toRawUTF8());
-    return failures == 0 ? 0 : 1;
+    return finishChecks();
 }

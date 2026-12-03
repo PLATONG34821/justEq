@@ -1,3 +1,4 @@
+# Shared by the just plug-ins: edit justAudio/shared/cmake/Packaging.cmake, then run python3 shared/sync.py.
 # Packaging: ad-hoc sign on macOS and install plug-in bundles where DAWs scan them.
 #
 #   justeq_package(<target> [INSTALL_DIR <dir>])

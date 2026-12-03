@@ -24,7 +24,10 @@ class SpectralDynamics
 {
 public:
     static constexpr int kTameBand = 12; // band slot used by the whole-track Tame control
-    static int frameFor (double sampleRate) { return sampleRate <= 50000.0 ? 1024 : (sampleRate <= 100000.0 ? 2048 : 4096); }
+    static int frameFor (double sampleRate)
+    {
+        return sampleRate <= 50000.0 ? 1024 : (sampleRate <= 100000.0 ? 2048 : 4096);
+    }
     static int latencyFor (double sampleRate) { return frameFor (sampleRate) * 3 / 2; }
     /** True when any active band uses Spectral mode (the stage, and its latency, are then in the signal path). */
     static bool isUsed (const EqParams& p);
@@ -51,7 +54,7 @@ private:
     struct Band
     {
         bool on = false, extSc = false, autoThresh = true;
-        int detLane = 0;  // what it listens to: 0 = L/R linked (louder of the two), 1 = L, 2 = R, 3 = Mid, 4 = Side
+        int detLane = 0;   // what it listens to: 0 = L/R linked (louder of the two), 1 = L, 2 = R, 3 = Mid, 4 = Side
         int gainLane = -1; // what it turns down: -1 = L and R, 0 = L, 1 = R, 2 = Mid, 3 = Side
         float depthDb = 0.0f, threshDb = -30.0f;
         float freq = -1.0f, q = -1.0f;
@@ -73,11 +76,11 @@ private:
     std::vector<std::complex<double>> specL, specR, specSc, mask;
     std::vector<double> magDb, scMagDb, env, scEnv, gainDb, targetDb, prefix, power, scratchDb;
     std::vector<int> envLo, envHi;
-    std::array<Band, kBands> bands {};
+    std::array<Band, kBands> bands{};
     bool anyExtSc = false;
-    std::array<bool, kDetLanes> detUsed {};
-    std::array<float, kDisplayPoints> display {};
-    std::array<int, kDisplayPoints> displayBin {};
+    std::array<bool, kDetLanes> detUsed{};
+    std::array<float, kDisplayPoints> display{};
+    std::array<int, kDisplayPoints> displayBin{};
     long long n = 0;
     int sinceHop = 0;
     double attack = 0.0, release = 0.0, powerSmooth = 0.0, magNorm = 1.0;

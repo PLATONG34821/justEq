@@ -7,7 +7,7 @@ state saved the way hosts store it, renders every track to its own file, and che
   - the saved state is restored (a +6 dB bell at 80 Hz measures +6 dB)
   - flat settings stay transparent
 
-Usage: tools/waveform_check.py <justeq_host_test binary> [work_dir]
+Usage: tools/waveform_check.py <justeq_daw_test binary> [work_dir]
 Waveform only hosts plug-ins it has scanned: if justEq is missing from its plug-in list, this adds the two
 entries a scan would add (after backing the list up next to it as *.before-justEq.bak).
 """

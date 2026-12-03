@@ -2,12 +2,12 @@
 
 Two tools already automate the measurable parts in real hosts:
 
-- `tools/waveform_check.py build/justeq_host_test_artefacts/Release/justeq_host_test` renders justEq (VST3 and
+- `tools/waveform_check.py build/justeq_daw_test_artefacts/Release/justeq_daw_test` renders justEq (VST3 and
   AU, several modes, saved state) inside **Tracktion Waveform** with its headless renderer and checks that
   Waveform compensates justEq's latency exactly, restores its state, and stays transparent when flat.
   Last run (Waveform 14.1.24, 48 kHz): all 7 tracks line up with the dry track at 0 offset for 23, 1536,
   8704 and 16896 samples of latency; saved +6 dB bells measure +5.98 dB in both formats.
-- `justeq_host_test` covers the rest through real VST3 / AU hosting: reported latency
+- `justeq_host_test` (shared by the just plug-ins) and `justeq_daw_test` cover the rest through real VST3 / AU hosting: reported latency
 and sample-exact PDC nulls in every mode, Linear Phase edits while playing, session recall, the editor,
 and shared spectra across formats and processes. The checks below cover what still needs a person in a
 specific DAW: how each host reacts to latency changes, its sandboxing, its track-name support, and the

@@ -55,12 +55,14 @@ pluginval --strictness-level 10 --validate-in-process --validate ~/Library/Audio
   with `--train-curve` it trains the `CurveModel` MLP (`CurveModelWeights.h`) strictly on the train split
   (85/15 train/val), sweeps `LearnTuning` on val, and reports the held-out test split with the full
   pipeline (rendering + `refineOnAudio`).
-- `justeq_host_test` (macOS, CI too): loads the INSTALLED `justEq.vst3` and `justEq.component` through
+- `justeq_host_test` (macOS, CI too): the DAW checks shared by every just plug-in (load in each format, same
+  parameters, finite output, steady latency, session recall, editor opens).
+- `justeq_daw_test` (macOS, CI too): justEq's own checks; loads the INSTALLED `justEq.vst3` and `justEq.component` through
   JUCE's real VST3 and AU hosting and checks, per format: the latency the host sees in every phase mode /
   resolution / Tame, with a sample-exact PDC null against it; Linear Phase edits while playing (no clicks);
   session recall through the wrapper; the editor; and shared spectra across formats, track names, a second
   host process, and closed instances dropping out.
-- `tools/waveform_check.py <justeq_host_test>` (macOS, needs Tracktion Waveform 14+): renders justEq VST3
+- `tools/waveform_check.py <justeq_daw_test>` (macOS, needs Tracktion Waveform 14+): renders justEq VST3
   and AU tracks inside a real DAW with Waveform's headless renderer and checks latency compensation,
   state recall and transparency against a dry track.
 - `auval` (macOS) and [pluginval](https://github.com/Tracktion/pluginval) (strictness 10, all three
@@ -91,7 +93,8 @@ src/core/      Real-time DSP, FFT analyzer and embedded AI. Plain C++, no JUCE.
   ModelWeights.h compiled 9-class source classifier MLP weights (26 -> 64 SiLU -> 9 Softmax)
   TargetCurves.h compiled 9 x 31 empirical P25 / P50 / P75 corridors (safe sub HPF floors & fallback)
 src/io/        Network (JUCE).
-  UpdateCheck.*  once-a-day GitHub Releases version check (disabled via JUSTEQ_NO_UPDATE_CHECK)
+  UpdateCheck.*  once-a-day GitHub Releases version check (off with JUSTEQ_NO_UPDATE_CHECK or JUSTEQ_DATA_DIR)
+  SupportPaths.h where support files go (JUSTEQ_DATA_DIR=<absolute folder> keeps a run's files there)
   InstanceShare.*  memory-mapped live-spectrum slots shared by every justEq instance (Unmask vs)
 src/plugin/    The plug-in.
   PluginProcessor.*  171 APVTS parameters (12 bands x 13 + 15 globals), lock-free SPSC audio
@@ -201,3 +204,11 @@ Learn again to match a reference after reopening a project).
 - [Phosphor Icons](https://phosphoricons.com) (UI icons, path data in `src/plugin/ui/Theme.cpp`): MIT, see `resources/icons/PHOSPHOR-LICENSE.txt`
 - [MUSDB18-HQ](https://zenodo.org/records/3338373) (training data for Smart Learn & target corridors, not bundled): non-commercial use only
 - [Slakh2100](https://zenodo.org/records/4599666) (training data for Smart Learn & target corridors, not bundled): CC BY 4.0
+
+## Shared files
+
+Some files are the same in every just plug-in and come from the [justAudio](https://github.com/PLATONG34821/justAudio)
+repository's `shared/` folder (each starts with a comment saying so): the update check, `SupportPaths.h`,
+`tools/Check.h`, `.editorconfig`, `.clang-format` and the justAudio notify workflow, among others. Change them
+there and run `python3 shared/sync.py`, so the plug-ins stay alike. The suite's naming, plug-in codes and
+saved-state rules are in justAudio's `CONVENTIONS.md`.

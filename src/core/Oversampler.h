@@ -15,11 +15,15 @@ namespace justeq
 class HalfbandStage2x
 {
 public:
-    static constexpr int kPairs = 12;            // k = 0..11 -> taps +/-1, +/-3, ..., +/-23
-    static constexpr int kTaps = 4 * kPairs - 1; // 47 taps (centre index = 23)
+    static constexpr int kPairs = 12;                      // k = 0..11 -> taps +/-1, +/-3, ..., +/-23
+    static constexpr int kTaps = 4 * kPairs - 1;           // 47 taps (centre index = 23)
     static constexpr int kLatencySamples = 2 * kPairs - 1; // 23 input-rate samples
 
-    HalfbandStage2x() { initCoeffs(); reset(); }
+    HalfbandStage2x()
+    {
+        initCoeffs();
+        reset();
+    }
 
     void reset()
     {
@@ -103,10 +107,10 @@ private:
         }
     }
 
-    std::array<double, kPairs> coeffs1x {};
-    std::array<double, kPairs> coeffs2x {};
-    std::array<double, 32> upHist {};
-    std::array<double, 64> downHist {};
+    std::array<double, kPairs> coeffs1x{};
+    std::array<double, kPairs> coeffs2x{};
+    std::array<double, 32> upHist{};
+    std::array<double, 64> downHist{};
     int upPos = 0;
     int downPos = 0;
 };

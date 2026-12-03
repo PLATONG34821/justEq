@@ -1,49 +1,48 @@
+// Shared by the just plug-ins: edit justAudio/shared/src/io/UpdateCheck.cpp, then run python3 shared/sync.py.
 #include "UpdateCheck.h"
 
-#if defined (_WIN32)
- #ifndef NOMINMAX
-  #define NOMINMAX
- #endif
- #define WIN32_LEAN_AND_MEAN
- #include <windows.h>
+#include "SupportPaths.h"
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 #else
- #include <dlfcn.h>
+#include <dlfcn.h>
 #endif
 
 #include <atomic>
 #include <utility>
 
 #ifndef JUSTEQ_VERSION
- #error "JUSTEQ_VERSION must be defined (CMakeLists.txt sets it from the project version)"
+#error "JUSTEQ_VERSION must be defined (CMakeLists.txt sets it from the project version)"
 #endif
 
 namespace justeq
 {
-namespace
-{
-// Keeps the plug-in binary loaded while a detached check thread finishes after the plug-in was unloaded.
 void pinPluginBinary() noexcept
 {
-    static std::atomic<bool> pinned { false };
+    static std::atomic<bool> pinned{ false };
     if (pinned.exchange (true)) return;
-#if defined (_WIN32)
+#if defined(_WIN32)
     HMODULE self = nullptr;
     GetModuleHandleExW (GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
                         reinterpret_cast<LPCWSTR> (&pinPluginBinary), &self);
 #else
-    Dl_info info {};
+    Dl_info info{};
     if (dladdr (reinterpret_cast<const void*> (&pinPluginBinary), &info) && info.dli_fname != nullptr)
         dlopen (info.dli_fname, RTLD_LAZY | RTLD_NOLOAD | RTLD_NODELETE);
 #endif
 }
-} // namespace
 
 struct UpdateCheck::State
 {
     juce::CriticalSection lock;
     juce::String newer;
-    std::atomic<bool> stop { false };
-    std::atomic<bool> finished { false };
+    std::atomic<bool> stop{ false };
+    std::atomic<bool> finished{ false };
 };
 
 namespace
@@ -51,20 +50,9 @@ namespace
 constexpr const char* repo = "PLATONG34821/justEq";
 constexpr juce::int64 checkEveryMs = 24 * 60 * 60 * 1000;
 
-juce::File supportRoot()
-{
-    auto dir = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
-   #if JUCE_MAC
-    dir = dir.getChildFile ("Application Support");
-   #endif
-    dir = dir.getChildFile ("justEq");
-    dir.createDirectory();
-    return dir;
-}
+juce::File cacheFile() { return paths::supportRoot().getChildFile ("update-check.json"); }
 
-juce::File cacheFile() { return supportRoot().getChildFile ("update-check.json"); }
-
-juce::File dismissedFile() { return supportRoot().getChildFile ("update-dismissed.txt"); }
+juce::File dismissedFile() { return paths::supportRoot().getChildFile ("update-dismissed.txt"); }
 
 juce::String stripV (const juce::String& tag) { return tag.trim().trimCharactersAtStart ("vV"); }
 
@@ -74,12 +62,13 @@ juce::String fetchLatestTag (const std::atomic<bool>& stop)
     const auto deadline = juce::Time::getMillisecondCounterHiRes() + 5500.0;
     const juce::URL url ("https://api.github.com/repos/" + juce::String (repo) + "/releases/latest");
     int status = 0;
-    auto stream = url.createInputStream (juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
-                                             .withConnectionTimeoutMs (5000)
-                                             .withNumRedirectsToFollow (3)
-                                             .withExtraHeaders ("Accept: application/vnd.github+json\r\n"
-                                                                "User-Agent: justEq\r\n")
-                                             .withStatusCode (&status));
+    auto stream =
+        url.createInputStream (juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
+                                   .withConnectionTimeoutMs (5000)
+                                   .withNumRedirectsToFollow (3)
+                                   .withExtraHeaders ("Accept: application/vnd.github+json\r\n"
+                                                      "User-Agent: justEq\r\n") // GitHub refuses requests without one
+                                   .withStatusCode (&status));
     if (stream == nullptr || status != 200 || stop.load()) return {};
 
     // Bounded chunked read so a stalled stream or captive portal can neither hang forever nor fill RAM.
@@ -111,7 +100,11 @@ void UpdateCheck::runCheck (State& s)
         if (tag.isEmpty() || now - checked > checkEveryMs || checked > now)
         {
             const auto fetched = fetchLatestTag (s.stop);
-            if (s.stop.load()) { s.finished = true; return; }
+            if (s.stop.load())
+            {
+                s.finished = true;
+                return;
+            }
             if (fetched.isNotEmpty())
             {
                 tag = fetched;
@@ -122,13 +115,15 @@ void UpdateCheck::runCheck (State& s)
             }
         }
 
-        if (! s.stop.load() && isNewer (tag, JUSTEQ_VERSION))
+        if (!s.stop.load() && isNewer (tag, JUSTEQ_VERSION))
         {
             const juce::ScopedLock sl (s.lock);
             s.newer = stripV (tag);
         }
     }
-    catch (...) {}
+    catch (...)
+    {
+    }
     s.finished = true;
 }
 
@@ -137,8 +132,9 @@ UpdateCheck::UpdateCheck() : state (std::make_shared<State>()) {}
 void UpdateCheck::start()
 {
     if (std::exchange (started, true)) return;
-    const auto env = [] (const char* name) { return juce::SystemStats::getEnvironmentVariable (name, {}).isNotEmpty(); };
-    if (! env ("JUSTEQ_NO_UPDATE_CHECK"))
+    const auto env = [] (const char* name)
+    { return juce::SystemStats::getEnvironmentVariable (name, {}).isNotEmpty(); };
+    if (!env ("JUSTEQ_NO_UPDATE_CHECK") && !env ("JUSTEQ_DATA_DIR"))
         worker = std::thread ([s = state] { runCheck (*s); });
 }
 
@@ -151,6 +147,8 @@ UpdateCheck::~UpdateCheck()
             worker.join();
         else
         {
+            // Don't block the DAW's main thread or force-kill a thread inside OS DNS / HTTP;
+            // `state` stays alive via shared_ptr and exits right after the socket times out.
             pinPluginBinary();
             worker.detach();
         }
@@ -188,7 +186,7 @@ void UpdateCheck::dismiss (const juce::String& version)
 bool UpdateCheck::wasDismissed (const juce::String& version)
 {
     const juce::ScopedLock sl (dismissedLock);
-    if (! dismissedLoaded)
+    if (!dismissedLoaded)
     {
         dismissedCached = dismissedFile().loadFileAsString().trim();
         dismissedLoaded = true;
@@ -201,7 +199,7 @@ bool UpdateCheck::isNewer (const juce::String& latest, const juce::String& curre
     juce::StringArray a, b;
     a.addTokens (stripV (latest).upToFirstOccurrenceOf ("-", false, false), ".", {});
     b.addTokens (stripV (current).upToFirstOccurrenceOf ("-", false, false), ".", {});
-    if (a.isEmpty() || ! a[0].containsOnly ("0123456789")) return false;
+    if (a.isEmpty() || !a[0].containsOnly ("0123456789")) return false;
     for (int i = 0; i < juce::jmax (a.size(), b.size()); ++i)
     {
         const int x = a[i].getIntValue(), y = b[i].getIntValue();

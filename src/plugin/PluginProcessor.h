@@ -21,7 +21,8 @@ class justEqProcessor final : public juce::AudioProcessor,
 public:
     static constexpr int kLearnFramesNeeded = 1500; // 15 s of active (> -58 dBFS) audio; silence doesn't count
     static constexpr int kLearnFramesMin = 300;     // Finish is allowed after 3 s
-    static constexpr int kSpecHistory = 16384;      // mono audio history for live pre/post/SC FFT (4096 fast + 4x decimated bass FFT)
+    static constexpr int kSpecHistory =
+        16384; // mono audio history for live pre/post/SC FFT (4096 fast + 4x decimated bass FFT)
 
     struct Telemetry
     {
@@ -29,7 +30,8 @@ public:
         float outputPeakDb = -100.0f;
         float autoGainDb = 0.0f;
         float tameDb = 0.0f; // live whole-track Tame reduction (dB, <= 0)
-        std::array<float, justeq::SpectralDynamics::kDisplayPoints> spectralDb {}; // live Spectral / Tame reduction curve
+        std::array<float, justeq::SpectralDynamics::kDisplayPoints>
+            spectralDb{}; // live Spectral / Tame reduction curve
         float inputLufs = -70.0f;
         float outputLufsEst = -70.0f;
         float crestDb = 0.0f;
@@ -47,11 +49,11 @@ public:
         bool waitingForAudio = false;
         float learnProgress = 0.0f;
 
-        std::array<float, justeq::kMaxBands> bandDynDb {};
-        justeq::EqParams params {};
+        std::array<float, justeq::kMaxBands> bandDynDb{};
+        justeq::EqParams params{};
         // Smart Unmask target in another justEq instance (live 1/3-octave band energies, dBFS)
         bool peerActive = false;
-        std::array<float, justeq::InstanceShare::kBands> peerBandDb {};
+        std::array<float, justeq::InstanceShare::kBands> peerBandDb{};
 
         int analyzerTiltIdx = 2; // 0 = 0 dB/oct, 1 = 3 dB/oct, 2 = 4.5 dB/oct
         int displayRangeIdx = 1; // 0 = +/-6, 1 = +/-12, 2 = +/-18, 3 = +/-30 dB
@@ -75,8 +77,8 @@ public:
 
     // ---- Interactive band helpers (message thread)
     static juce::String bandParamId (int bandIdx, const char* suffix);
-    int addBand (justeq::BandShape shape, float freqHz, float gainDb, float q = 1.0f,
-                 int slopeIdx = 1, justeq::BandStereo stereo = justeq::BandStereo::Stereo);
+    int addBand (justeq::BandShape shape, float freqHz, float gainDb, float q = 1.0f, int slopeIdx = 1,
+                 justeq::BandStereo stereo = justeq::BandStereo::Stereo);
     void deleteBand (int bandIdx);
     void setBandParam (int bandIdx, const char* suffix, float plainValue, int phase);
     void setSoloBand (int bandIdx);
@@ -86,8 +88,14 @@ public:
     void startLearn();
     void cancelLearn();
     void finishLearn();
-    bool canFinishLearn() const { return learnProgressState.load (std::memory_order_relaxed) * kLearnFramesNeeded >= kLearnFramesMin; }
-    bool isLearning() const { return learningState.load (std::memory_order_relaxed) || learnApplying.load (std::memory_order_relaxed); }
+    bool canFinishLearn() const
+    {
+        return learnProgressState.load (std::memory_order_relaxed) * kLearnFramesNeeded >= kLearnFramesMin;
+    }
+    bool isLearning() const
+    {
+        return learningState.load (std::memory_order_relaxed) || learnApplying.load (std::memory_order_relaxed);
+    }
     bool hasLearnedModel() const { return hasLearned.load (std::memory_order_relaxed); }
     juce::String statusLine() const;
     juce::String explanation() const;
@@ -99,12 +107,16 @@ public:
     {
         juce::String selfName;
         bool selfActive = false;
-        std::array<float, justeq::InstanceShare::kBands> selfBandDb {};
+        std::array<float, justeq::InstanceShare::kBands> selfBandDb{};
         std::vector<justeq::InstanceShare::Peer> peers;
     };
     /** This track's and every other justEq track's live 1/3-octave spectrum (for the Mix page). */
     MixSnapshot mixSnapshot() const;
-    juce::String getUnmaskPeer() const { const juce::ScopedLock sl (stateLock); return unmaskPeer; }
+    juce::String getUnmaskPeer() const
+    {
+        const juce::ScopedLock sl (stateLock);
+        return unmaskPeer;
+    }
     void setUnmaskPeer (const juce::String& name);
     juce::String instanceName() const;
     void updateTrackProperties (const TrackProperties&) override;
@@ -125,8 +137,7 @@ public:
     void applyWarningFix (const Warning&);
 
     Telemetry getTelemetry() const;
-    void copySpectrumHistory (std::array<float, kSpecHistory>& preDest,
-                              std::array<float, kSpecHistory>& postDest,
+    void copySpectrumHistory (std::array<float, kSpecHistory>& preDest, std::array<float, kSpecHistory>& postDest,
                               std::array<float, kSpecHistory>& scDest) const;
 
     // ---- AudioProcessor
@@ -157,7 +168,11 @@ public:
     static juce::File userPresetFolder();
     bool saveUserPreset (const juce::File& file);
     bool loadUserPreset (const juce::File& file);
-    juce::String presetName() const { const juce::ScopedLock sl (stateLock); return currentPresetName; }
+    juce::String presetName() const
+    {
+        const juce::ScopedLock sl (stateLock);
+        return currentPresetName;
+    }
 
     void getStateInformation (juce::MemoryBlock&) override;
     void setStateInformation (const void*, int) override;
@@ -190,21 +205,24 @@ private:
     void selectFactoryPreset (int index, bool notifyHostProgram);
     void applyTreeUndoable (const juce::ValueTree& tree, const juce::String& transactionName, bool keepLearnAudio);
     justeq::EqParams readParams() const;
-    void applyBandsToHost (const std::array<justeq::BandParams, justeq::kMaxBands>& bands,
-                           bool resetGlobals, const juce::String& transactionName);
+    void applyBandsToHost (const std::array<justeq::BandParams, justeq::kMaxBands>& bands, bool resetGlobals,
+                           const juce::String& transactionName);
+    /** Saved with every session and preset ("stateVersion"); raise it, and migrate in applyStateXml, when the
+        meaning of a saved property changes. Sessions saved before it existed have none (read as 0). */
+    static constexpr int kStateVersion = 1;
     std::unique_ptr<juce::XmlElement> createStateXml();
     void applyStateXml (const juce::XmlElement& xml, bool snapDsp);
     void restoreLearnedFromTree (const juce::ValueTree& tree, bool keepLearnAudio);
 
     int currentProgram = 0;
     int activeAbSlot = 0;
-    std::array<std::unique_ptr<juce::XmlElement>, 2> abSlots {};
+    std::array<std::unique_ptr<juce::XmlElement>, 2> abSlots{};
 
-    juce::UndoManager undoManager { 30000, 30 };
+    juce::UndoManager undoManager{ 30000, 30 };
     juce::AudioProcessorValueTreeState apvts;
 
     // Raw atomic parameter pointers (real-time safe)
-    std::array<BandParamPtrs, justeq::kMaxBands> bp {};
+    std::array<BandParamPtrs, justeq::kMaxBands> bp{};
     std::atomic<float>* pInputGain = nullptr;
     std::atomic<float>* pOutputGain = nullptr;
     std::atomic<float>* pGainScale = nullptr;
@@ -223,56 +241,56 @@ private:
 
     // Real-time DSP (audio thread only)
     justeq::EqEngine eq;
-    std::atomic<int> reportedLatency { 0 };
-    std::atomic<bool> snapDspRequested { false };
-    std::atomic<bool> scBusAvailable { false };
-    std::atomic<bool> scSignalActive { false };
-    std::atomic<int> soloBandIndex { -1 };
+    std::atomic<int> reportedLatency{ 0 };
+    std::atomic<bool> snapDspRequested{ false };
+    std::atomic<bool> scBusAvailable{ false };
+    std::atomic<bool> scSignalActive{ false };
+    std::atomic<int> soloBandIndex{ -1 };
 
     // Lock-free SPSC audio FIFO -> analyzer/AI thread (Main + optional Ext SC)
     static constexpr int kFifoCapacity = 65536;
-    juce::AbstractFifo audioFifo { kFifoCapacity };
+    juce::AbstractFifo audioFifo{ kFifoCapacity };
     std::vector<float> fifoMainL, fifoMainR, fifoScL, fifoScR;
-    std::atomic<double> currentSampleRate { 48000.0 };
-    std::atomic<bool> analyzerNeedsPrepare { true };
+    std::atomic<double> currentSampleRate{ 48000.0 };
+    std::atomic<bool> analyzerNeedsPrepare{ true };
 
     // Analyzer & AI state (owned by background thread)
     justeq::FeatureAnalyzer analyzer;
-    std::atomic<uint64_t> learnGeneration { 0 };
-    std::atomic<bool> stopWorker { false };
-    std::atomic<bool> latencyUpdatePending { false };
-    std::atomic<bool> intensityUpdatePending { false };
-    std::atomic<bool> learnResetRequested { false };
-    std::atomic<bool> learnFinishRequested { false };
-    std::atomic<bool> learningState { false };
-    std::atomic<bool> learnApplying { false };
-    std::atomic<bool> waitingAudioState { false };
-    std::atomic<float> learnProgressState { 0.0f };
+    std::atomic<uint64_t> learnGeneration{ 0 };
+    std::atomic<bool> stopWorker{ false };
+    std::atomic<bool> latencyUpdatePending{ false };
+    std::atomic<bool> intensityUpdatePending{ false };
+    std::atomic<bool> learnResetRequested{ false };
+    std::atomic<bool> learnFinishRequested{ false };
+    std::atomic<bool> learningState{ false };
+    std::atomic<bool> learnApplying{ false };
+    std::atomic<bool> waitingAudioState{ false };
+    std::atomic<float> learnProgressState{ 0.0f };
 
     // Live metering atomics
-    std::atomic<float> meterInPeakDb { -100.0f };
-    std::atomic<float> meterOutPeakDb { -100.0f };
-    std::atomic<float> meterAutoGainDb { 0.0f };
-    std::atomic<float> meterTameDb { 0.0f };
-    std::array<std::atomic<float>, justeq::SpectralDynamics::kDisplayPoints> meterSpectralDb {};
-    std::atomic<float> meterInLufs { -70.0f };
-    std::atomic<float> meterOutLufsEst { -70.0f };
-    std::atomic<float> meterCrestDb { 0.0f };
-    std::atomic<float> meterSubRatio { 0.0f };
-    std::atomic<int> meterDetectedProfile { 0 };
-    std::atomic<float> meterDetectedConf { 0.0f };
-    std::array<std::atomic<float>, justeq::kMaxBands> meterBandDynDb {};
+    std::atomic<float> meterInPeakDb{ -100.0f };
+    std::atomic<float> meterOutPeakDb{ -100.0f };
+    std::atomic<float> meterAutoGainDb{ 0.0f };
+    std::atomic<float> meterTameDb{ 0.0f };
+    std::array<std::atomic<float>, justeq::SpectralDynamics::kDisplayPoints> meterSpectralDb{};
+    std::atomic<float> meterInLufs{ -70.0f };
+    std::atomic<float> meterOutLufsEst{ -70.0f };
+    std::atomic<float> meterCrestDb{ 0.0f };
+    std::atomic<float> meterSubRatio{ 0.0f };
+    std::atomic<int> meterDetectedProfile{ 0 };
+    std::atomic<float> meterDetectedConf{ 0.0f };
+    std::array<std::atomic<float>, justeq::kMaxBands> meterBandDynDb{};
 
     // Live spectrum ring buffers (relaxed atomics, display only)
-    std::array<std::atomic<float>, kSpecHistory> preRing {};
-    std::array<std::atomic<float>, kSpecHistory> postRing {};
-    std::array<std::atomic<float>, kSpecHistory> scRing {};
-    std::atomic<int> specRingWrite { 0 };
+    std::array<std::atomic<float>, kSpecHistory> preRing{};
+    std::array<std::atomic<float>, kSpecHistory> postRing{};
+    std::array<std::atomic<float>, kSpecHistory> scRing{};
+    std::atomic<int> specRingWrite{ 0 };
 
     // Learned prediction & captured audio (guarded by stateLock)
     mutable juce::CriticalSection stateLock;
-    justeq::AiPrediction learnedPrediction {};
-    std::atomic<bool> hasLearned { false };
+    justeq::AiPrediction learnedPrediction{};
+    std::atomic<bool> hasLearned{ false };
     juce::String lastSummary, lastExplanation;
     std::vector<float> learnAudioL, learnAudioR;
     std::vector<float> learnAudioPendingL, learnAudioPendingR, learnScPendingL, learnScPendingR;
@@ -281,18 +299,18 @@ private:
 
     // Multi-instance spectrum sharing (published by the AI thread; peers read from any thread)
     std::unique_ptr<justeq::InstanceShare> share;
-    std::array<std::atomic<float>, justeq::InstanceShare::kBands> ownBandDb {};
-    std::atomic<bool> ownActive { false };
-    juce::String trackName, unmaskPeer;                 // guarded by stateLock
-    std::array<double, justeq::InstanceShare::kBands> learnPeerPow {}; // AI thread only
+    std::array<std::atomic<float>, justeq::InstanceShare::kBands> ownBandDb{};
+    std::atomic<bool> ownActive{ false };
+    juce::String trackName, unmaskPeer;                               // guarded by stateLock
+    std::array<double, justeq::InstanceShare::kBands> learnPeerPow{}; // AI thread only
     int learnPeerCount = 0;
     juce::String learnPeerName;
 
     // Warning hysteresis (message thread)
     int warnHoldTicks = 0;
     Warning heldWarning;
-    juce::String currentPresetName { "Init" };
-    std::atomic<int> suppressIntensityCallback { 0 };
+    juce::String currentPresetName{ "Init" };
+    std::atomic<int> suppressIntensityCallback{ 0 };
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>> (true);
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (justEqProcessor)

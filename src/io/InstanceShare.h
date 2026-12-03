@@ -29,8 +29,8 @@ public:
     {
         std::uint32_t id = 0;
         juce::String name;
-        std::array<float, kBands> bandDb {}; // 1/3-octave band energy (dBFS), as justeq::analyzeSpectrum
-        bool active = false;                 // false while that track is silent
+        std::array<float, kBands> bandDb{}; // 1/3-octave band energy (dBFS), as justeq::analyzeSpectrum
+        bool active = false;                // false while that track is silent
     };
 
     explicit InstanceShare (juce::File file = defaultFile());
@@ -49,8 +49,8 @@ public:
 private:
     struct Slot
     {
-        std::uint32_t seq;     // odd while being written
-        std::uint32_t id;      // owner (0 = free)
+        std::uint32_t seq; // odd while being written
+        std::uint32_t id;  // owner (0 = free)
         std::int64_t heartbeatMs;
         std::uint32_t nameWords[kNameWords];
         std::uint32_t active;
@@ -71,6 +71,6 @@ private:
 
     std::unique_ptr<juce::MemoryMappedFile> mapped;
     std::uint32_t selfId = 0;
-    std::atomic<int> selfSlot { -1 };
+    std::atomic<int> selfSlot{ -1 };
 };
 } // namespace justeq
