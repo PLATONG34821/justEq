@@ -17,6 +17,8 @@
 #include "../src/core/CurveModel.h"
 #include "../src/core/EqEngine.h"
 
+#include "WavReader.h"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -49,88 +51,7 @@ struct Clip
 // Reads `seconds` of a 16/24/32-bit PCM or float WAV starting at `startFrac` of its length.
 bool readWavSegment (const fs::path& path, double startFrac, double seconds, Clip& out)
 {
-    std::ifstream in (path, std::ios::binary);
-    char riff[12];
-    if (!in.read (riff, 12) || std::memcmp (riff, "RIFF", 4) != 0 || std::memcmp (riff + 8, "WAVE", 4) != 0)
-        return false;
-    uint16_t fmtTag = 0, channels = 0, bits = 0;
-    uint32_t rate = 0;
-    while (in)
-    {
-        char id[4];
-        uint32_t sz = 0;
-        if (!in.read (id, 4) || !in.read (reinterpret_cast<char*> (&sz), 4)) return false;
-        if (std::memcmp (id, "fmt ", 4) == 0)
-        {
-            if (sz < 16 || sz > 65536u) return false;
-            std::vector<char> f (sz);
-            if (!in.read (f.data(), (std::streamsize) sz)) return false;
-            if ((sz & 1u) != 0 && !in.seekg (1, std::ios::cur)) return false;
-            std::memcpy (&fmtTag, f.data(), 2);
-            std::memcpy (&channels, f.data() + 2, 2);
-            std::memcpy (&rate, f.data() + 4, 4);
-            std::memcpy (&bits, f.data() + 14, 2);
-            if (fmtTag == 0xfffe && sz >= 26) std::memcpy (&fmtTag, f.data() + 24, 2);
-        }
-        else if (std::memcmp (id, "data", 4) == 0)
-        {
-            constexpr uint32_t kMaxDataBytes = 512u * 1024u * 1024u;
-            const bool validFmt =
-                (fmtTag == 1 && (bits == 16 || bits == 24 || bits == 32)) || (fmtTag == 3 && bits == 32);
-            const std::size_t bps = bits / 8, frameBytes = bps * channels;
-            if (!validFmt || rate < 8000u || rate > 384000u || channels == 0 || channels > 16 || frameBytes == 0 ||
-                sz == 0 || sz > kMaxDataBytes)
-                return false;
-            const std::size_t frames = sz / frameBytes;
-            const auto want = (std::size_t) (seconds * rate);
-            if (want == 0 || frames < want) return false;
-            const auto start = (std::size_t) (startFrac * (double) (frames - want));
-            if (!in.seekg ((std::streamoff) (start * frameBytes), std::ios::cur)) return false;
-            const std::size_t rawBytes = want * frameBytes;
-            if (rawBytes > kMaxDataBytes) return false;
-            std::vector<uint8_t> raw (rawBytes);
-            if (!in.read (reinterpret_cast<char*> (raw.data()), (std::streamsize) raw.size())) return false;
-            auto sample = [&] (const uint8_t* s) -> float
-            {
-                if (fmtTag == 3 && bits == 32)
-                {
-                    float v;
-                    std::memcpy (&v, s, 4);
-                    return v;
-                }
-                if (fmtTag == 1 && bits == 16)
-                {
-                    int16_t v;
-                    std::memcpy (&v, s, 2);
-                    return (float) v / 32768.0f;
-                }
-                if (fmtTag == 1 && bits == 24)
-                    return (float) ((int32_t) s[0] | ((int32_t) s[1] << 8) | ((int32_t) (int8_t) s[2] << 16)) /
-                           8388608.0f;
-                if (fmtTag == 1 && bits == 32)
-                {
-                    int32_t v;
-                    std::memcpy (&v, s, 4);
-                    return (float) v / 2147483648.0f;
-                }
-                return 0.0f;
-            };
-            out.sr = rate;
-            out.l.resize (want);
-            out.r.resize (want);
-            for (std::size_t i = 0; i < want; ++i)
-            {
-                out.l[i] = sample (raw.data() + i * frameBytes);
-                out.r[i] = channels > 1 ? sample (raw.data() + i * frameBytes + bps) : out.l[i];
-            }
-            return true;
-        }
-        else
-        {
-            if (!in.seekg ((std::streamoff) ((std::uint64_t) sz + (sz & 1u)), std::ios::cur)) return false;
-        }
-    }
-    return false;
+    return tools::readWavFile (path, out.sr, out.l, out.r, { .seconds = seconds, .startFraction = startFrac });
 }
 
 struct Rng
