@@ -78,6 +78,7 @@ private:
     std::vector<int> envLo, envHi;
     std::array<Band, kBands> bands{};
     bool anyExtSc = false;
+    bool lastHasExtSc = false;
     std::array<bool, kDetLanes> detUsed{};
     std::array<float, kDisplayPoints> display{};
     std::array<int, kDisplayPoints> displayBin{};
