@@ -254,7 +254,7 @@ void EqCanvas::paint (juce::Graphics& g)
         juce::Graphics::ScopedSaveState clipState (g);
         g.reduceClipRegion (plot.toNearestInt());
 
-        const int cols = std::clamp ((int) (plot.getWidth() / 3.0f), 96, 320);
+        const int cols = std::clamp ((int) (plot.getWidth() / 3.0f), 96, kMaxSpecCols);
         auto peakIn = [&] (const std::vector<float>& spec, float x, float bin) -> float
         {
             const float halfW = plot.getWidth() / (float) cols * 0.65f;
@@ -300,10 +300,6 @@ void EqCanvas::paint (juce::Graphics& g)
                    tilt * std::log2 (std::max (20.0f, hz) / 1000.0f);
         };
 
-        std::vector<float> colX ((std::size_t) cols + 1);
-        std::vector<float> preY ((std::size_t) cols + 1), postY ((std::size_t) cols + 1), scY ((std::size_t) cols + 1);
-        std::vector<float> preD ((std::size_t) cols + 1), scD ((std::size_t) cols + 1);
-
         for (int i = 0; i <= cols; ++i)
         {
             const float x = plot.getX() + plot.getWidth() * (float) i / (float) cols;
@@ -319,11 +315,13 @@ void EqCanvas::paint (juce::Graphics& g)
         }
 
         // Light 3-tap visual smoothing so low-frequency bins look smooth like a mastering analyzer
-        auto smooth3 = [] (std::vector<float>& arr)
+        auto smooth3 = [this, cols] (std::array<float, kMaxSpecCols + 1>& arr)
         {
-            auto copy = arr;
-            for (std::size_t i = 1; i + 1 < arr.size(); ++i)
-                arr[i] = 0.25f * copy[i - 1] + 0.50f * copy[i] + 0.25f * copy[i + 1];
+            std::copy_n (arr.data(), cols + 1, smoothScratch.data());
+            for (int i = 1; i < cols; ++i)
+                arr[(std::size_t) i] = 0.25f * smoothScratch[(std::size_t) (i - 1)] +
+                                       0.50f * smoothScratch[(std::size_t) i] +
+                                       0.25f * smoothScratch[(std::size_t) (i + 1)];
         };
         smooth3 (preY);
         smooth3 (postY);
@@ -344,10 +342,20 @@ void EqCanvas::paint (juce::Graphics& g)
                     const float strength = juce::jlimit (0.0f, 1.0f, (minD + 56.0f) / 34.0f) *
                                            juce::jlimit (0.0f, 1.0f, 1.0f - diff / 10.0f);
                     const float topY = std::min (preY[(std::size_t) i], scY[(std::size_t) i]);
-                    g.setGradientFill (juce::ColourGradient (
-                        Palette::collision.withAlpha (0.28f * strength), colX[(std::size_t) i], topY,
-                        Palette::collision.withAlpha (0.0f), colX[(std::size_t) i], plot.getBottom(), false));
-                    g.fillRect (colX[(std::size_t) i] - colW * 0.5f, topY, colW, plot.getBottom() - topY);
+                    const float h = plot.getBottom() - topY;
+                    if (h > 0.0f)
+                    {
+                        const float x0 = colX[(std::size_t) i] - colW * 0.5f;
+                        const float h1 = h * 0.35f;
+                        const float h2 = h * 0.35f;
+                        const float h3 = h - h1 - h2;
+                        g.setColour (Palette::collision.withAlpha (0.26f * strength));
+                        g.fillRect (x0, topY, colW, h1);
+                        g.setColour (Palette::collision.withAlpha (0.14f * strength));
+                        g.fillRect (x0, topY + h1, colW, h2);
+                        g.setColour (Palette::collision.withAlpha (0.05f * strength));
+                        g.fillRect (x0, topY + h1 + h2, colW, h3);
+                    }
                 }
             }
         }
@@ -531,7 +539,8 @@ void EqCanvas::paint (juce::Graphics& g)
         {
             const float sign = tel.params.invert ? -1.0f : 1.0f;
             const float baseG = nodeDisplayGainDb (i);
-            const float rangeY = yFromDb (baseG + b.dynRangeDb * tel.params.gainScale * sign);
+            const float rangeY = b.dynSpectral ? yFromDb (baseG - std::fabs (b.dynRangeDb) * tel.params.gainScale)
+                                               : yFromDb (baseG + b.dynRangeDb * tel.params.gainScale * sign);
             const float liveY = yFromDb (baseG + tel.bandDynDb[(std::size_t) i]);
 
             g.setColour (col.withAlpha (0.36f * alpha));
@@ -751,9 +760,13 @@ void EqCanvas::mouseDown (const juce::MouseEvent& e)
     const auto& b = tel.params.bands[(std::size_t) hit];
     dragBand = hit;
     dragStartPos = e.position;
+    lastDragPos = e.position;
     dragStartFreq = b.freqHz;
     dragStartGain = b.gainDb;
     dragStartDyn = b.dynRangeDb;
+    dragCurrFreq = b.freqHz;
+    dragCurrGain = b.gainDb;
+    dragCurrDyn = b.dynRangeDb;
     dragHasGain = justeq::shapeUsesGain (b.shape);
 
     if (e.mods.isAltDown() && dragHasGain)
@@ -772,41 +785,51 @@ void EqCanvas::mouseDown (const juce::MouseEvent& e)
 
 void EqCanvas::mouseDrag (const juce::MouseEvent& e)
 {
-    if (dragBand < 0 || dragMode == DragMode::None || !onEditBand) return;
+    if (dragBand < 0 || dragBand >= justeq::kMaxBands || dragMode == DragMode::None || !onEditBand) return;
+    if (!tel.params.bands[(std::size_t) dragBand].active)
+    {
+        endActiveDrag();
+        return;
+    }
 
     const auto p = plotArea();
     const float fine = e.mods.isShiftDown() ? 0.2f : 1.0f;
     const float inv = tel.params.invert ? -1.0f : 1.0f;
-    const float scale = std::max (0.1f, tel.params.gainScale);
+    const bool allowGainEdit = tel.params.gainScale >= 0.01f;
+    const float scale = std::max (0.01f, tel.params.gainScale);
+    const float stepDx = (e.position.x - lastDragPos.x) * fine;
+    const float stepDy = (lastDragPos.y - e.position.y) * fine;
+    lastDragPos = e.position;
 
     if (dragMode == DragMode::DynRange)
     {
-        const float dy = (dragStartPos.y - e.position.y) * fine;
-        const float deltaDb = dy / std::max (1.0f, p.getHeight() * 0.5f) * displaySpanDb() / scale * inv;
-        const float nextDyn = juce::jlimit (-24.0f, 24.0f, dragStartDyn + deltaDb);
-        onEditBand (dragBand, "dyn_range", nextDyn, 1);
+        if (!allowGainEdit) return;
+        const float deltaDb = stepDy / std::max (1.0f, p.getHeight() * 0.5f) * displaySpanDb() / scale * inv;
+        dragCurrDyn = juce::jlimit (-24.0f, 24.0f, dragCurrDyn + deltaDb);
+        onEditBand (dragBand, "dyn_range", dragCurrDyn, 1);
         return;
     }
 
     if (e.mods.isShiftDown())
     {
-        const float dx = (e.position.x - dragStartPos.x) * fine;
-        const float startX = xFromHz (dragStartFreq);
-        onEditBand (dragBand, "freq", hzFromX (startX + dx), 1);
-        if (dragHasGain)
+        dragCurrFreq = hzFromX (xFromHz (dragCurrFreq) + stepDx);
+        onEditBand (dragBand, "freq", dragCurrFreq, 1);
+        if (dragHasGain && allowGainEdit)
         {
-            const float dy = (dragStartPos.y - e.position.y) * fine;
-            const float deltaDb = dy / std::max (1.0f, p.getHeight() * 0.5f) * displaySpanDb() / scale * inv;
-            onEditBand (dragBand, "gain", juce::jlimit (-24.0f, 24.0f, dragStartGain + deltaDb), 1);
+            const float deltaDb = stepDy / std::max (1.0f, p.getHeight() * 0.5f) * displaySpanDb() / scale * inv;
+            dragCurrGain = juce::jlimit (-24.0f, 24.0f, dragCurrGain + deltaDb);
+            onEditBand (dragBand, "gain", dragCurrGain, 1);
         }
     }
     else
     {
-        onEditBand (dragBand, "freq", hzFromX (e.position.x), 1);
-        if (dragHasGain)
+        dragCurrFreq = hzFromX (e.position.x);
+        onEditBand (dragBand, "freq", dragCurrFreq, 1);
+        if (dragHasGain && allowGainEdit)
         {
             const float rawDb = dbFromY (e.position.y);
-            onEditBand (dragBand, "gain", juce::jlimit (-24.0f, 24.0f, rawDb / scale * inv), 1);
+            dragCurrGain = juce::jlimit (-24.0f, 24.0f, rawDb / scale * inv);
+            onEditBand (dragBand, "gain", dragCurrGain, 1);
         }
     }
 }

@@ -93,6 +93,11 @@ private:
     DragMode dragMode = DragMode::None;
     bool dragHasGain = false;
     juce::Point<float> dragStartPos{};
+    juce::Point<float> lastDragPos{};
     float dragStartFreq = 1000.0f, dragStartGain = 0.0f, dragStartDyn = 0.0f;
+    float dragCurrFreq = 1000.0f, dragCurrGain = 0.0f, dragCurrDyn = 0.0f;
+
+    static constexpr int kMaxSpecCols = 512;
+    std::array<float, kMaxSpecCols + 1> colX{}, preY{}, postY{}, scY{}, preD{}, scD{}, smoothScratch{};
 };
 } // namespace justeq::ui
