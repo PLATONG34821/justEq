@@ -46,7 +46,7 @@ On macOS, omitting `--vst3` lets `justeq_host_test` and `justeq_daw_test` test b
 | `justeq_daw_test` | justEq-specific real VST3/AU host checks: per-mode latency and sample-exact PDC nulls, click-free live Linear Phase edits, pre-play session recall, editor size, and `InstanceShare` across formats and separate host processes. |
 | `justeq_learn_eval` | Offline MUSDB18-HQ evaluation (`./build/justeq_learn_eval <musdb18hq_root> [--tune] [--train-curve <out_header>] [--songs N]`). Not run in CI (requires dataset). |
 | `justeq_targets` | Built from `tools/train_targets.cpp` (`./build/justeq_targets <musdb18hq_root> <slakh_features.csv> src/core/TargetCurves.h`) to regenerate empirical 31-band target corridors. Not run in CI (requires datasets). |
-| `tools/waveform_check.py` | macOS headless DAW render check using Tracktion Waveform 14+ (`python3 tools/waveform_check.py build/justeq_daw_test_artefacts/Release/justeq_daw_test`): checks zero-offset PDC alignment, state recall, and flat transparency. |
+| `tools/waveform_check.py` | macOS headless DAW render check using Tracktion Waveform 14+ (`uv run tools/waveform_check.py build/justeq_daw_test_artefacts/Release/justeq_daw_test`): checks zero-offset PDC alignment, state recall, and flat transparency. |
 | `auval` / `pluginval` | Apple AU validation (`auval -v aufx Je01 Cvtl`, macOS) and Tracktion [pluginval](https://github.com/Tracktion/pluginval) at strictness 10 (all 3 OSes in CI). |
 
 See [DAW_TESTING.md](DAW_TESTING.md) for the manual DAW verification checklist.
