@@ -119,6 +119,7 @@ int main (int argc, char** argv)
 #endif
 
     juce::ScopedJuceInitialiser_GUI gui;
+    checkWaitHelpers();
     const juce::File outDir = juce::File::getCurrentWorkingDirectory().getChildFile (juce::String::fromUTF8 (argv[1]));
     outDir.createDirectory();
 
