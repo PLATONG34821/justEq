@@ -2,7 +2,6 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <cmath>
-#include <cstdlib>
 #include <limits>
 
 namespace justeq::ui
@@ -28,13 +27,13 @@ inline float parseParameterText (const juce::RangedAudioParameter& param, const 
     if (t.startsWith ("full"))
         return std::isfinite (opt.fullValue) ? opt.fullValue : param.getNormalisableRange().end;
 
-    const char* raw = t.toRawUTF8();
-    char* end = nullptr;
-    const double parsed = std::strtod (raw, &end);
-    if (end == raw || end == nullptr || !std::isfinite (parsed)) return param.convertFrom0to1 (param.getValue());
+    const auto start = t.getCharPointer();
+    auto ptr = start;
+    const double parsed = juce::CharacterFunctions::readDoubleValue (ptr);
+    if (ptr == start || !std::isfinite (parsed)) return param.convertFrom0to1 (param.getValue());
 
     float v = static_cast<float> (parsed);
-    const auto suffix = juce::String::fromUTF8 (end).trimStart();
+    const auto suffix = juce::String (ptr).trimStart();
     if (suffix.startsWithChar ('k')) v *= 1000.0f;
     return v;
 }
