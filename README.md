@@ -75,6 +75,6 @@ Bug reports, ideas, and pull requests are welcome:
 
 ## License
 
-justEq is licensed under the GNU AGPL-3.0—see [LICENSE](LICENSE). Third-party licences (JUCE, Inter, Phosphor Icons, and the MUSDB18-HQ / Slakh2100 training datasets) are listed in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#third-party-licences).
+justEq is licensed under the GNU AGPL-3.0—see [LICENSE](LICENSE). Third-party licences and dataset notices are listed in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#third-party-licences).
 
 The audio shown in the screenshots is a synthetic demo.

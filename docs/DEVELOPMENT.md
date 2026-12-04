@@ -55,13 +55,13 @@ See [DAW_TESTING.md](DAW_TESTING.md) for the manual DAW verification checklist.
 
 | Path | Purpose |
 |---|---|
-| `src/core/` | Real-time DSP, FFT analyzer, and embedded AI (plain C++, no JUCE): `EqEngine.*` (12-band 64-bit TPT SVF engine), `LinearPhase.*`, `SpectralDynamics.*`, `Oversampler.h`, `Fft.h`, `Analyzer.*`, `FeatureAnalyzer.*`, `AnalysisMath.h`, `Loudness.h`, `SourceProfile.h`, `AiEngine.*`, `CurveModel.h`, `ModelWeights.h`, `CurveModelWeights.h`, `TargetCurves.h`. |
+| `src/core/` | Real-time DSP, FFT analyzer, and embedded AI (`EqEngine.*` (12-band 64-bit TPT SVF engine), `LinearPhase.*`, `SpectralDynamics.*`, `Oversampler.h`, `Fft.h`, `Analyzer.*`, `FeatureAnalyzer.*`, `AnalysisMath.h`, `Loudness.h`, `SourceProfile.h`, `DenseLayer.h`, `AiEngine.*`, `CurveModel.h`, `ModelWeights.h`, `CurveModelWeights.h`, `TargetCurves.h`; uses `juce_dsp`, `Signalsmith Linear`, `Eigen`, `Ceres`, and `xsimd`). |
 | `src/io/` | Non-audio OS/network integration (JUCE): `UpdateCheck.*` (daily release check), `SupportPaths.h` (`JUSTEQ_DATA_DIR` and support folders), and `InstanceShare.*` (`instances.shm` cross-track spectrum sharing). |
 | `src/plugin/` | AudioProcessor and UI: `PluginProcessor.*` (171 APVTS parameters: 12 × 13 + 15 globals, lock-free FIFOs, 13 factory presets, `.jeqpreset` presets, Undo/Redo, A/B, `kStateVersion`), `PluginEditor.*` (`940 × 580`), `StateParameters.h`, and `ui/` (`ThemeCore.*`, `ThemeButtons.*`, `Theme.*`, `Widgets.*`, `EqCanvas.*`, `MixView.*`, `PresetMenu.h`, `ParameterText.h`, `TabButton.h`). |
-| `tools/` | Developer tools (not shipped): `selftest.cpp`, `uitest.cpp`, `host_test.cpp`, `daw_test.cpp`, `learn_eval.cpp`, `train_targets.cpp`, `waveform_check.py`, `Check.h`, `UiTest.h`, `AnalyzerChecks.h`, and `StateChecks.h`. |
+| `tools/` | Developer tools (not shipped): `selftest.cpp`, `uitest.cpp`, `host_test.cpp`, `daw_test.cpp`, `learn_eval.cpp`, `train_targets.cpp`, `waveform_check.py`, `WavReader.h`, `Check.h`, `UiTest.h`, `AnalyzerChecks.h`, and `StateChecks.h`. |
 | `resources/` | Embedded Inter fonts (`resources/fonts/`) and font/icon licenses (`resources/fonts/OFL-LICENSE.txt`, `resources/icons/PHOSPHOR-LICENSE.txt`). |
 | `docs/` | Developer and DAW testing docs (`DEVELOPMENT.md`, `DAW_TESTING.md`) and UI screenshots (`docs/screenshots/`). |
-| `cmake/` | Shared toolchain policy, pinned JUCE 8.0.15, font embedding, and local macOS ad-hoc signing/install (`SuiteSetup.cmake`, `SuiteTargets.cmake`, `Packaging.cmake`). |
+| `cmake/` | Shared toolchain policy, pinned JUCE 8.0.15, SIMD/CLI/solver helpers, font embedding, and local macOS ad-hoc signing/install (`SuiteSetup.cmake`, `SuiteTargets.cmake`, `SuiteSimd.cmake`, `SuiteCli.cmake`, `ReferenceSolver.cmake`, `Packaging.cmake`). |
 | `.github/` | CI workflows (`build.yml` for multi-OS builds, tests, `pluginval`, `auval`, release zips, macOS `.pkg`, and draft releases; plus `notify-justaudio.yml`). |
 
 ## Where files go
@@ -84,22 +84,26 @@ See [DAW_TESTING.md](DAW_TESTING.md) for the manual DAW verification checklist.
   - **Linear Phase:** samples all static bands onto a symmetric Kaiser-windowed FIR (`β = 8`: 8192 / 16384 / 32768 taps at 44.1/48 kHz for Low / Medium / High = 4608 / 8704 / 16896 samples latency, doubled at 88.2/96 kHz and again above), folds M/S bands into a 2×2 L/R matrix, and runs a 512-sample uniformly partitioned FFT convolver with background redesign and crossfaded swaps. Dynamic bands run as zero-latency SVFs delayed to match; All Pass has no effect in this mode.
 - **Dynamic EQ, Spectral dynamics & Tame:** bass dynamic bands blend the SVF quadrature bandpass/lowpass states below 400 Hz to cancel 2f envelope ripple. **Spectral** mode and **Tame** (slot 13, 60 Hz–16 kHz) share a 2× zero-padded, 75%-overlapped STFT stage (1024-sample Hann frames at ≤50 kHz = 1536 samples latency; 2048/4096 at higher rates) that attenuates narrow peaks relative to a ±1/6-octave smoothed envelope and windows the gain mask impulse response to prevent wrap-around. Latency is added only while Tame or a Spectral band is active.
 - **Analog Character:** `Clean`, `Subtle`, and `Warm` apply first-order ADAA `tanh` waveshaping to each active gain band's wet − dry difference signal (`Warm` adds an even-harmonic bias).
-- **Smart Learn & Match Reference:** classifies 9 source profiles using a 26-feature MLP (`ModelWeights.h`: `26 -> 64 SiLU -> 9 Softmax`, trained on MUSDB18-HQ + Slakh2100), predicts tonal corrections with `CurveModel` (`CurveModel.h` / `CurveModelWeights.h`: `32 -> 96 SiLU -> 64 SiLU -> 26`), detects narrowband resonances (`> 18.5 dB` prominence via 4096-pt FFT plus 4× decimated bass FFT), applies safe sub-rumble HPF floors (`TargetCurves.h`), and verifies gains on the 15 s buffer (`AiEngine::refineOnAudio()`). **Match Reference** fits 6–8 static bands via greedy placement and Levenberg-Marquardt optimization.
+- **Smart Learn & Match Reference:** classifies 9 source profiles using a 26-feature MLP (`ModelWeights.h`: `26 -> 64 SiLU -> 9 Softmax`, trained on MUSDB18-HQ + Slakh2100), predicts tonal corrections with `CurveModel` (`CurveModel.h` / `CurveModelWeights.h`: `32 -> 96 SiLU -> 64 SiLU -> 26`), detects narrowband resonances (`> 18.5 dB` prominence via 4096-pt FFT plus 4× decimated bass FFT), applies safe sub-rumble HPF floors (`TargetCurves.h`), and verifies gains on the 15 s buffer (`AiEngine::refineOnAudio()`). **Match Reference** fits 6–8 static bands via greedy placement and Levenberg-Marquardt optimization with Ceres Solver.
 - **Smart Unmask & `InstanceShare`:** applies a Bark-scale asymmetric excitation model (−25 dB/Bark below, −10 dB/Bark above) to carve dynamic cuts on the masking track (Hafezi & Reiss, JAES 2015). `InstanceShare` writes 1/3-octave spectra from each instance's analysis thread (~10×/s, 2 s heartbeat) into a 32-slot memory-mapped file (`instances.shm`) with per-slot sequence locks; the audio thread never touches it. Hosts that sandbox plug-in processes into separate data folders simply show no peers.
 
 ## Third-party licences
 
 - [JUCE](https://juce.com) — AGPL-3.0 / commercial
-- [Signalsmith Linear 0.6.4](https://github.com/Signalsmith-Audio/linear/tree/0.6.4) — MIT (FFT, accelerated by vDSP on macOS)
-- [Eigen 5.0.1](https://gitlab.com/libeigen/eigen/-/releases/5.0.1) — MPL 2.0 (the fitting solver shared by Match Reference and Smart Learn). The corresponding source link and license notices are included in the plug-in bundle.
+- [Signalsmith Linear 0.6.4](https://github.com/Signalsmith-Audio/linear/tree/0.6.4) — MIT (FFT, accelerated by vDSP on macOS; `Signalsmith-Linear-LICENSE.txt` bundled)
+- [Eigen 5.0.1](https://gitlab.com/libeigen/eigen/-/releases/5.0.1) — MPL 2.0 (dense neural inference, linear-phase convolution, and solver backend; source link and license notices bundled under `Eigen/`)
+- [Ceres Solver 2.2.0](http://ceres-solver.org/) — BSD-3-Clause (Match Reference nonlinear least-squares solver; `Ceres-LICENSE.txt` bundled)
+- [xsimd 14.2.0](https://github.com/xtensor-stack/xsimd/tree/14.2.0) — BSD-3-Clause (`xsimd-LICENSE.txt` bundled)
+- [Neargye semver 1.0.1](https://github.com/Neargye/semver/tree/v1.0.1) — MIT (`Neargye-semver-LICENSE.txt` bundled)
 - [Inter](https://rsms.me/inter/) — SIL Open Font License 1.1 (`resources/fonts/OFL-LICENSE.txt`)
 - [Phosphor Icons](https://phosphoricons.com) — MIT (`resources/icons/PHOSPHOR-LICENSE.txt`; path data in `src/plugin/ui/ThemeCore.cpp` and `src/plugin/ui/Theme.cpp`)
+- Developer and test tools only (not bundled): [CLI11 2.7.2](https://github.com/CLIUtils/CLI11/tree/v2.7.2) (BSD-3-Clause), [csv-parser 5.6.0](https://github.com/vincentlaucsb/csv-parser/tree/v5.6.0) (MIT), [soundfile](https://python-soundfile.readthedocs.io/) (BSD-3-Clause), and [NumPy](https://numpy.org/) (BSD-3-Clause)
 - [MUSDB18-HQ](https://zenodo.org/records/3338373) — Non-commercial use only (training data for Smart Learn & target corridors, not bundled)
 - [Slakh2100](https://zenodo.org/records/4599666) — CC BY 4.0 (training data for Smart Learn & target corridors, not bundled)
 
 ## Shared files
 
-Common suite files—including `SupportPaths.h`, `UpdateCheck.*`, `StateParameters.h`, `FeatureAnalyzer.*`, `AnalysisMath.h`, `Loudness.h`, `SourceProfile.h`, `ThemeCore.*`, `ThemeButtons.*`, `ParameterText.h`, `PresetMenu.h`, `TabButton.h`, `tools/Check.h`, `tools/UiTest.h`, `tools/AnalyzerChecks.h`, `tools/StateChecks.h`, `tools/host_test.cpp`, `cmake/*`, `.github/workflows/build.yml`, `.editorconfig`, and `.clang-format`—are synced from [`justAudio/shared/`](https://github.com/PLATONG34821/justAudio/tree/main/shared).
+Common suite files—including `SupportPaths.h`, `UpdateCheck.*`, `StateParameters.h`, `DenseLayer.h`, `FeatureAnalyzer.*`, `AnalysisMath.h`, `Loudness.h`, `SourceProfile.h`, `ThemeCore.*`, `ThemeButtons.*`, `ParameterText.h`, `PresetMenu.h`, `TabButton.h`, `tools/Check.h`, `tools/UiTest.h`, `tools/WavReader.h`, `tools/AnalyzerChecks.h`, `tools/StateChecks.h`, `tools/host_test.cpp`, `cmake/*`, `.github/workflows/build.yml`, `.editorconfig`, and `.clang-format`—are synced from [`justAudio/shared/`](https://github.com/PLATONG34821/justAudio/tree/main/shared).
 
 Edit those files in `justAudio/shared/`, regenerate copies, and verify sync before committing:
 
