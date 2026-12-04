@@ -2,6 +2,7 @@
 #include "EqEngine.h"
 
 #include <Eigen/Core>
+#include <juce_dsp/juce_dsp.h>
 
 #include <algorithm>
 #include <chrono>
@@ -13,20 +14,6 @@ namespace justeq
 namespace
 {
 constexpr int kLL = 0, kLR = 1, kRL = 2, kRR = 3;
-
-double besselI0 (double x)
-{
-    double sum = 1.0, term = 1.0;
-    const double x2 = 0.25 * x * x;
-    for (int k = 1; k < 64; ++k)
-    {
-        term *= x2 / (double) (k * k);
-        sum += term;
-        if (term < 1.0e-16 * sum) break;
-    }
-    return sum;
-}
-
 } // namespace
 
 LinearPhaseFir::~LinearPhaseFir() { stopWorker(); }
@@ -244,14 +231,15 @@ void LinearPhaseFir::design (const EqParams& p, Slot& out)
     }
 
     constexpr double beta = 8.0;
-    const double invI0 = 1.0 / besselI0 (beta);
+    const double invI0 = 1.0 / juce::dsp::SpecialFunctions::besselI0 (beta);
     std::vector<std::complex<double>> packed ((std::size_t) half);
     std::vector<double> impulse ((std::size_t) taps), window ((std::size_t) taps), part (2 * kBlock, 0.0);
     const auto bins = (std::size_t) kBlock;
     for (int n = 1; n < taps; ++n)
     {
         const double x = (double) (n - half) / (double) half;
-        window[(std::size_t) n] = besselI0 (beta * std::sqrt (std::max (0.0, 1.0 - x * x))) * invI0 / taps;
+        window[(std::size_t) n] =
+            juce::dsp::SpecialFunctions::besselI0 (beta * std::sqrt (std::max (0.0, 1.0 - x * x))) * invI0 / taps;
     }
 
     for (int f = 0; f < 4; ++f)

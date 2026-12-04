@@ -20,6 +20,7 @@
 #include "WavReader.h"
 
 #include <CLI/CLI.hpp>
+#include <Eigen/Core>
 
 #include <algorithm>
 #include <array>
@@ -372,15 +373,6 @@ struct Grad
     std::array<float, curve::kH2> b2{};
     std::array<float, curve::kOut * curve::kH2> w3{};
     std::array<float, curve::kOut> b3{};
-    void zero()
-    {
-        w1.fill (0.0f);
-        b1.fill (0.0f);
-        w2.fill (0.0f);
-        b2.fill (0.0f);
-        w3.fill (0.0f);
-        b3.fill (0.0f);
-    }
 };
 
 struct AdamW
@@ -397,12 +389,7 @@ void stepAdamW (curve::Weights& w, AdamW& opt, const Grad& g, float lr, float wd
     const float corr2 = 1.0f / (1.0f - std::pow (b2, (float) opt.stepCount));
 
     auto normSq = [] (const auto& arr)
-    {
-        double s = 0.0;
-        for (float x : arr)
-            s += (double) x * (double) x;
-        return s;
-    };
+    { return Eigen::Map<const Eigen::ArrayXf> (arr.data(), (Eigen::Index) arr.size()).cast<double>().square().sum(); };
     const double totalSq =
         normSq (g.w1) + normSq (g.b1) + normSq (g.w2) + normSq (g.b2) + normSq (g.w3) + normSq (g.b3);
     const double norm = std::sqrt (totalSq);
@@ -410,16 +397,15 @@ void stepAdamW (curve::Weights& w, AdamW& opt, const Grad& g, float lr, float wd
 
     auto upd = [&] (auto& param, auto& m, auto& v, const auto& grad, float decay)
     {
-        for (std::size_t i = 0; i < param.size(); ++i)
-        {
-            const float gi = grad[i] * clip;
-            m[i] = b1 * m[i] + (1.0f - b1) * gi;
-            v[i] = b2 * v[i] + (1.0f - b2) * gi * gi;
-            const float mh = m[i] * corr1;
-            const float vh = v[i] * corr2;
-            param[i] *= (1.0f - lr * decay);
-            param[i] -= lr * mh / (std::sqrt (vh) + eps);
-        }
+        const auto n = (Eigen::Index) param.size();
+        Eigen::Map<Eigen::ArrayXf> p (param.data(), n);
+        Eigen::Map<Eigen::ArrayXf> mv (m.data(), n);
+        Eigen::Map<Eigen::ArrayXf> vv (v.data(), n);
+        const Eigen::Map<const Eigen::ArrayXf> gv (grad.data(), n);
+        const auto gi = gv * clip;
+        mv = b1 * mv + (1.0f - b1) * gi;
+        vv = b2 * vv + (1.0f - b2) * gi.square();
+        p = p * (1.0f - lr * decay) - lr * (mv * corr1) / ((vv * corr2).sqrt() + eps);
     };
     upd (w.w1, opt.m.w1, opt.v.w1, g.w1, wd);
     upd (w.b1, opt.m.b1, opt.v.b1, g.b1, 0.0f);
@@ -504,20 +490,18 @@ int runTrainCurve (const fs::path& root, const fs::path& outHeader, int maxSongs
     constexpr int kBatch = 64;
     AiEngine::tuning() = baseTuning;
 
-    auto dSilu = [] (float z) noexcept
-    {
-        const float cz = std::clamp (z, -20.0f, 20.0f);
-        const float s = 1.0f / (1.0f + std::exp (-cz));
-        return s * (1.0f + cz * (1.0f - s));
-    };
+    using RowMat = Eigen::Matrix<float, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+    Eigen::MatrixXf X (curve::kIn, kBatch), Z1 (curve::kH1, kBatch), S1 (curve::kH1, kBatch), H1 (curve::kH1, kBatch);
+    Eigen::MatrixXf Z2 (curve::kH2, kBatch), S2 (curve::kH2, kBatch), H2 (curve::kH2, kBatch), Y (curve::kOut, kBatch);
+    Eigen::MatrixXf GY (curve::kOut, kBatch), dZ2 (curve::kH2, kBatch), dZ1 (curve::kH1, kBatch);
+    std::array<std::array<float, kThirdOctBands>, kBatch> batchCleanDb{};
+    std::array<std::array<float, curve::kOut>, kBatch> batchTarget{};
+    std::array<bool, kBatch> batchIsClean{};
 
     for (int step = 1; step <= kSteps; ++step)
     {
         const double t = (double) (step - 1) / (double) (kSteps - 1);
         const float lr = (float) (1.0e-4 + 0.5 * (3.0e-3 - 1.0e-4) * (1.0 + std::cos (std::numbers::pi * t)));
-
-        grad.zero();
-        double batchLoss = 0.0;
 
         for (int bi = 0; bi < kBatch; ++bi)
         {
@@ -565,21 +549,51 @@ int runTrainCurve (const fs::path& root, const fs::path& outHeader, int maxSongs
             }
 
             const auto x = curve::inputs (damagedDb, group);
-            curve::Activations act{};
-            const auto y = curve::forward (w, x, &act);
+            std::copy (x.begin(), x.end(), X.col (bi).data());
+            batchCleanDb[(std::size_t) bi] = ex.cleanDb;
+            batchTarget[(std::size_t) bi] = target;
+            batchIsClean[(std::size_t) bi] = isClean;
+        }
+
+        const Eigen::Map<const RowMat> W1 (w.w1.data(), curve::kH1, curve::kIn);
+        const Eigen::Map<const Eigen::VectorXf> B1 (w.b1.data(), curve::kH1);
+        const Eigen::Map<const RowMat> W2 (w.w2.data(), curve::kH2, curve::kH1);
+        const Eigen::Map<const Eigen::VectorXf> B2 (w.b2.data(), curve::kH2);
+        const Eigen::Map<const RowMat> W3 (w.w3.data(), curve::kOut, curve::kH2);
+        const Eigen::Map<const Eigen::VectorXf> B3 (w.b3.data(), curve::kOut);
+
+        Z1.noalias() = W1 * X;
+        Z1.colwise() += B1;
+        S1.array() = 1.0f / (1.0f + (-Z1.array().max (-20.0f).min (20.0f)).exp());
+        H1.array() = Z1.array() * S1.array();
+
+        Z2.noalias() = W2 * H1;
+        Z2.colwise() += B2;
+        S2.array() = 1.0f / (1.0f + (-Z2.array().max (-20.0f).min (20.0f)).exp());
+        H2.array() = Z2.array() * S2.array();
+
+        Y.noalias() = W3 * H2;
+        Y.colwise() += B3;
+
+        double batchLoss = 0.0;
+        for (int bi = 0; bi < kBatch; ++bi)
+        {
+            const auto& cleanDb = batchCleanDb[(std::size_t) bi];
+            const auto& target = batchTarget[(std::size_t) bi];
+            const bool isClean = batchIsClean[(std::size_t) bi];
 
             std::array<float, curve::kOut> rawDb{};
             double meanCorePred = 0.0;
             for (int o = 0; o < curve::kOut; ++o)
             {
-                rawDb[(std::size_t) o] = y[(std::size_t) o] * curve::kOutScale;
+                rawDb[(std::size_t) o] = Y (o, bi) * curve::kOutScale;
                 if (o >= 1 && o <= 23) meanCorePred += rawDb[(std::size_t) o];
             }
             meanCorePred /= 23.0;
 
             float cleanCoreMean = 0.0f;
             for (std::size_t b = 5; b <= 27; ++b)
-                cleanCoreMean += ex.cleanDb[b];
+                cleanCoreMean += cleanDb[b];
             cleanCoreMean /= 23.0f;
 
             std::array<float, curve::kOut> pred{}, gPred{};
@@ -591,7 +605,7 @@ int runTrainCurve (const fs::path& root, const fs::path& outHeader, int maxSongs
             {
                 const std::size_t b = (std::size_t) (curve::kFirstOut + o);
                 const float bandW =
-                    ((b >= 5 && b <= 27) ? 1.0f : 0.4f) * (ex.cleanDb[b] < cleanCoreMean - 28.0f ? 0.15f : 1.0f);
+                    ((b >= 5 && b <= 27) ? 1.0f : 0.4f) * (cleanDb[b] < cleanCoreMean - 28.0f ? 0.15f : 1.0f);
                 const float diff = pred[(std::size_t) o] - target[(std::size_t) o];
                 const float weight = (wSample / (float) curve::kOut) * bandW;
                 batchLoss += (double) (weight * diff * diff);
@@ -616,64 +630,37 @@ int runTrainCurve (const fs::path& root, const fs::path& outHeader, int maxSongs
             const float anchorGrad = 0.5f * (float) meanCorePred / 23.0f;
             const float invCore = (float) (gCoreSum / 23.0);
 
-            std::array<float, curve::kOut> gY{};
             for (int o = 0; o < curve::kOut; ++o)
             {
                 float gRaw = gPred[(std::size_t) o];
                 if (o >= 1 && o <= 23) gRaw += anchorGrad - invCore;
-                gY[(std::size_t) o] = gRaw * curve::kOutScale;
-            }
-
-            // Backprop (SiLU hidden layers)
-            std::array<float, curve::kH2> gh2{};
-            for (int o = 0; o < curve::kOut; ++o)
-            {
-                const float gy = gY[(std::size_t) o];
-                grad.b3[(std::size_t) o] += gy;
-                const std::size_t row = (std::size_t) o * curve::kH2;
-                for (int j = 0; j < curve::kH2; ++j)
-                {
-                    grad.w3[row + (std::size_t) j] += gy * act.h2[(std::size_t) j];
-                    gh2[(std::size_t) j] += w.w3[row + (std::size_t) j] * gy;
-                }
-            }
-
-            std::array<float, curve::kH1> gh1{};
-            for (int j = 0; j < curve::kH2; ++j)
-            {
-                const float dz = gh2[(std::size_t) j] * dSilu (act.z2[(std::size_t) j]);
-                grad.b2[(std::size_t) j] += dz;
-                const std::size_t row = (std::size_t) j * curve::kH1;
-                for (int i = 0; i < curve::kH1; ++i)
-                {
-                    grad.w2[row + (std::size_t) i] += dz * act.h1[(std::size_t) i];
-                    gh1[(std::size_t) i] += w.w2[row + (std::size_t) i] * dz;
-                }
-            }
-
-            for (int j = 0; j < curve::kH1; ++j)
-            {
-                const float dz = gh1[(std::size_t) j] * dSilu (act.z1[(std::size_t) j]);
-                grad.b1[(std::size_t) j] += dz;
-                const std::size_t row = (std::size_t) j * curve::kIn;
-                for (int i = 0; i < curve::kIn; ++i)
-                    grad.w1[row + (std::size_t) i] += dz * x[(std::size_t) i];
+                GY (o, bi) = gRaw * curve::kOutScale;
             }
         }
 
         const float invB = 1.0f / (float) kBatch;
-        for (float& v : grad.w1)
-            v *= invB;
-        for (float& v : grad.b1)
-            v *= invB;
-        for (float& v : grad.w2)
-            v *= invB;
-        for (float& v : grad.b2)
-            v *= invB;
-        for (float& v : grad.w3)
-            v *= invB;
-        for (float& v : grad.b3)
-            v *= invB;
+        Eigen::Map<RowMat> gW3 (grad.w3.data(), curve::kOut, curve::kH2);
+        Eigen::Map<Eigen::VectorXf> gB3 (grad.b3.data(), curve::kOut);
+        Eigen::Map<RowMat> gW2 (grad.w2.data(), curve::kH2, curve::kH1);
+        Eigen::Map<Eigen::VectorXf> gB2 (grad.b2.data(), curve::kH2);
+        Eigen::Map<RowMat> gW1 (grad.w1.data(), curve::kH1, curve::kIn);
+        Eigen::Map<Eigen::VectorXf> gB1 (grad.b1.data(), curve::kH1);
+
+        gB3.noalias() = GY.rowwise().sum() * invB;
+        gW3.noalias() = GY * H2.transpose();
+        gW3 *= invB;
+
+        dZ2.noalias() = W3.transpose() * GY;
+        dZ2.array() *= S2.array() * (1.0f + Z2.array().max (-20.0f).min (20.0f) * (1.0f - S2.array()));
+        gB2.noalias() = dZ2.rowwise().sum() * invB;
+        gW2.noalias() = dZ2 * H1.transpose();
+        gW2 *= invB;
+
+        dZ1.noalias() = W2.transpose() * dZ2;
+        dZ1.array() *= S1.array() * (1.0f + Z1.array().max (-20.0f).min (20.0f) * (1.0f - S1.array()));
+        gB1.noalias() = dZ1.rowwise().sum() * invB;
+        gW1.noalias() = dZ1 * X.transpose();
+        gW1 *= invB;
 
         stepAdamW (w, opt, grad, lr, 5.0e-4f);
 
