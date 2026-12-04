@@ -286,7 +286,8 @@ void SpectralDynamics::processFrame() noexcept
         {
             const auto a = 0.5 * (specSc[k] + std::conj (specSc[(N - k) % N]));
             const auto b = std::complex<double> (0.0, -0.5) * (specSc[k] - std::conj (specSc[(N - k) % N]));
-            scMagDb[k] = juce::Decibels::gainToDecibels (std::max (std::abs (a), std::abs (b)) * magNorm, -180.0);
+            scMagDb[k] = juce::Decibels::gainToDecibels (
+                std::max (std::abs (a), std::abs (b)) * magNorm + 1.0e-9, -180.0);
         }
     }
 

@@ -72,8 +72,16 @@ InstanceShare::InstanceShare (juce::File file)
     if (!file.getParentDirectory().createDirectory()) return;
 
 #if defined(_WIN32)
+    // Keep the mutex name used by older instances sharing this on-disk layout.
+    std::uint64_t pathHash = 14695981039346656037ull;
+    const auto utf8Path = file.getFullPathName().toStdString();
+    for (unsigned char ch : utf8Path)
+    {
+        pathHash ^= ch;
+        pathHash *= 1099511628211ull;
+    }
     const auto mutexName = juce::String::formatted ("Local\\justEqInstanceShareInit_%016llx",
-                                                    static_cast<unsigned long long> (file.getFullPathName().hashCode64()));
+                                                    static_cast<unsigned long long> (pathHash));
     HANDLE initMutex = ::CreateMutexW (nullptr, FALSE, mutexName.toWideCharPointer());
     if (initMutex == nullptr) return;
     bool locked = false;
