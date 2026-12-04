@@ -1,5 +1,5 @@
 # /// script
-# dependencies = ["soundfile==0.13.1"]
+# dependencies = ["numpy==2.5.5", "soundfile==0.13.1"]
 # ///
 #!/usr/bin/env python3
 """Real-DAW check: renders justEq inside Tracktion Waveform (14+) with its headless renderer.
@@ -16,6 +16,7 @@ entries a scan would add (after backing the list up next to it as *.before-justE
 """
 import math, os, random, re, subprocess, sys
 
+import numpy as np
 import soundfile as sf
 from xml.sax.saxutils import escape as xml_escape
 
@@ -45,13 +46,12 @@ def run(cmd):
 def write_test_wav(path):
     random.seed(7)
     parts = [(40.0 * 400.0 ** random.random(), random.random() * 2 * math.pi) for _ in range(24)]
-    frames = []
-    for i in range(int(SR * SECS)):
-        t = i / SR
-        env = math.sin(math.pi * math.fmod(t, 0.3) / 0.3) ** 2
-        v = 0.04 * env * sum(math.sin(2 * math.pi * f * t + ph) for f, ph in parts) + 0.15 * math.sin(2 * math.pi * 80.0 * t)
-        frames.append((v, v))
-    sf.write(path, frames, SR, subtype='FLOAT')
+    freqs = np.array([f for f, _ in parts], dtype=np.float64)[:, None]
+    phases = np.array([ph for _, ph in parts], dtype=np.float64)[:, None]
+    t = np.arange(int(SR * SECS), dtype=np.float64) / SR
+    env = np.sin(np.pi * np.fmod(t, 0.3) / 0.3) ** 2
+    v = 0.04 * env * np.sin(2 * math.pi * freqs * t + phases).sum(axis=0) + 0.15 * np.sin(2 * math.pi * 80.0 * t)
+    sf.write(path, np.column_stack((v, v)), SR, subtype='FLOAT')
 
 
 def read_wav_left(path):
@@ -62,9 +62,9 @@ def read_wav_left(path):
 
 
 def tone_amp(x, f, a, b):
-    re_ = sum(x[i] * math.cos(2 * math.pi * f * i / SR) for i in range(a, b))
-    im = sum(x[i] * math.sin(2 * math.pi * f * i / SR) for i in range(a, b))
-    return 2 * math.hypot(re_, im) / (b - a)
+    angle = (2 * math.pi * f / SR) * np.arange(a, b, dtype=np.float64)
+    seg = x[a:b]
+    return 2 * math.hypot(float(np.dot(seg, np.cos(angle))), float(np.dot(seg, np.sin(angle)))) / (b - a)
 
 
 def main():
@@ -149,7 +149,8 @@ def main():
     for name, fmt, setup in tracks[1:]:
         x = read_wav_left(os.path.join(work, 'out', name + '.wav'))
         a, b = 100000, 160000
-        best = min(((lag, max(abs(x[i] - dry[i - lag]) for i in range(a, b, 7)))
+        seg_x = x[a:b:7]
+        best = min(((lag, float(np.max(np.abs(seg_x - dry[a - lag:b - lag:7]))))
                     for lag in sorted({0, latency[name], -latency[name], *range(-40, 41)})), key=lambda e: e[1])
         g80 = 20 * math.log10(tone_amp(x, 80, 96000, 192000) / tone_amp(dry, 80, 96000, 192000))
         expect_bell = setup == 'linbell'
