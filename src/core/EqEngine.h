@@ -364,8 +364,7 @@ private:
 
     // Natural Phase 2x linear-phase oversampler (main L/R + optional ext SC L/R)
     HalfbandStage2x osMainL, osMainR, osScL, osScR;
-    std::array<double, 32> natScDelayL{}, natScDelayR{};
-    int natScWrite = 0;
+    juce::dsp::DelayLine<double, juce::dsp::DelayLineInterpolationTypes::None> natScDelay;
     PhaseMode lastPhaseMode = PhaseMode::ZeroLatency;
 
     // Linear Phase: static curve FIR + delay lines that line the dynamic stage's sidechain and the

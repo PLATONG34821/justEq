@@ -98,6 +98,7 @@ private:
     float dragCurrFreq = 1000.0f, dragCurrGain = 0.0f, dragCurrDyn = 0.0f;
 
     static constexpr int kMaxSpecCols = 512;
-    std::array<float, kMaxSpecCols + 1> colX{}, preY{}, postY{}, scY{}, preD{}, scD{}, smoothScratch{};
+    std::array<float, kMaxSpecCols + 1> colX{}, preY{}, postY{}, scY{}, preD{}, scD{}, smoothScratch{}, statCurveY{},
+        liveCurveY{};
 };
 } // namespace justeq::ui

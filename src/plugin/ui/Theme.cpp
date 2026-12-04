@@ -25,7 +25,7 @@ juce::Colour Palette::forBand (int index)
         juce::Colour (0xff9ad6b0), // 11: mint
         juce::Colour (0xffc9b2e0), // 12: lilac
     };
-    return colors[((index % 12) + 12) % 12];
+    return colors[juce::negativeAwareModulo (index, 12)];
 }
 
 namespace icons

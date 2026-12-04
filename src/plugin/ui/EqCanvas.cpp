@@ -66,11 +66,11 @@ void EqCanvas::computeFftInto (const float* samples, int count, std::vector<floa
             v = std::max (kSilentFloor, v - 2.5f);
         return;
     }
-    std::fill (fftScratch.begin(), fftScratch.end(), 0.0f);
+    juce::FloatVectorOperations::clear (fftScratch.data(), fftScratch.size());
     if (decimation <= 1)
     {
         const int n = std::min (count, kFftSize);
-        std::copy_n (samples + (count - n), n, fftScratch.begin());
+        juce::FloatVectorOperations::copy (fftScratch.data(), samples + (count - n), n);
     }
     else
     {
@@ -140,29 +140,31 @@ float EqCanvas::tiltDbPerOct() const
 float EqCanvas::xFromHz (float hz) const
 {
     const auto p = plotArea();
-    const float f = juce::jlimit (kMinHz, kMaxHz, hz);
-    return p.getX() + p.getWidth() * std::log (f / kMinHz) / std::log (kMaxHz / kMinHz);
+    const float norm = juce::mapFromLog10 (juce::jlimit (kMinHz, kMaxHz, hz), kMinHz, kMaxHz);
+    return juce::jmap (norm, p.getX(), p.getRight());
 }
 
 float EqCanvas::hzFromX (float x) const
 {
     const auto p = plotArea();
-    const float t = juce::jlimit (0.0f, 1.0f, (x - p.getX()) / std::max (1.0f, p.getWidth()));
-    return kMinHz * std::pow (kMaxHz / kMinHz, t);
+    if (p.getWidth() < 1.0f) return kMinHz;
+    const float t = juce::jlimit (0.0f, 1.0f, (x - p.getX()) / p.getWidth());
+    return juce::mapToLog10 (t, kMinHz, kMaxHz);
 }
 
 float EqCanvas::yFromDb (float db) const
 {
     const auto p = plotArea();
     const float span = displaySpanDb();
-    return p.getCentreY() - juce::jlimit (-span, span, db) / span * (p.getHeight() * 0.5f);
+    return juce::jmap (juce::jlimit (-span, span, db), -span, span, p.getBottom(), p.getY());
 }
 
 float EqCanvas::dbFromY (float y) const
 {
     const auto p = plotArea();
+    if (p.getHeight() < 1.0f) return 0.0f;
     const float span = displaySpanDb();
-    return (p.getCentreY() - y) / std::max (1.0f, p.getHeight() * 0.5f) * span;
+    return juce::jmap (y, p.getBottom(), p.getY(), -span, span);
 }
 
 float EqCanvas::nodeDisplayGainDb (int idx) const
@@ -260,10 +262,7 @@ void EqCanvas::paint (juce::Graphics& g)
             const float halfW = plot.getWidth() / (float) cols * 0.65f;
             const int b0 = juce::jlimit (1, (int) spec.size() - 1, (int) std::floor (hzFromX (x - halfW) / bin));
             const int b1 = juce::jlimit (b0, (int) spec.size() - 1, (int) std::ceil (hzFromX (x + halfW) / bin));
-            float pk = -140.0f;
-            for (int b = b0; b <= b1; ++b)
-                pk = std::max (pk, spec[(std::size_t) b]);
-            return pk;
+            return juce::FloatVectorOperations::findMaximum (spec.data() + b0, b1 - b0 + 1);
         };
         // Bass FFT below 250 Hz, full-rate FFT above 350 Hz, log-frequency crossfade in between
         auto sampleSpec = [&] (const std::vector<float>& spec, const std::vector<float>& bass, float x) -> float
@@ -280,8 +279,8 @@ void EqCanvas::paint (juce::Graphics& g)
 
         auto specY = [&plot] (float db)
         {
-            const float norm = juce::jlimit (0.0f, 1.0f, (db - kSpecFloorDb) / (kSpecCeilDb - kSpecFloorDb));
-            return plot.getBottom() - norm * plot.getHeight();
+            return juce::jmap (juce::jlimit (kSpecFloorDb, kSpecCeilDb, db), kSpecFloorDb, kSpecCeilDb, plot.getBottom(),
+                               plot.getY());
         };
 
         // Another justEq instance as the Smart Unmask target: draw its shared 1/3-octave spectrum like a
@@ -424,8 +423,9 @@ void EqCanvas::paint (juce::Graphics& g)
         auto spectralAt = [&] (double hz)
         {
             constexpr int pts = justeq::SpectralDynamics::kDisplayPoints;
-            const double pos =
-                std::clamp (std::log (hz / 20.0) / std::log (1000.0) * (pts - 1), 0.0, (double) pts - 1.001);
+            const double pos = juce::jlimit (0.0, (double) pts - 1.001,
+                                             juce::mapFromLog10 (std::clamp (hz, 20.0, 20000.0), 20.0, 20000.0) *
+                                                 (pts - 1));
             const int i0 = (int) pos;
             const double t = pos - i0;
             return (float) ((1.0 - t) * tel.spectralDb[(std::size_t) i0] + t * tel.spectralDb[(std::size_t) i0 + 1]);
@@ -467,7 +467,6 @@ void EqCanvas::paint (juce::Graphics& g)
 
         // Combined static & live dynamic EQ curves
         juce::Path staticCurve, dynCurve, dynRibbon;
-        std::vector<float> statY ((std::size_t) cols + 1), liveY ((std::size_t) cols + 1);
         for (int i = 0; i <= cols; ++i)
         {
             const float x = colX[(std::size_t) i];
@@ -476,27 +475,27 @@ void EqCanvas::paint (juce::Graphics& g)
             const float dyDb = anyLiveDyn ? justeq::EqEngine::totalResponseDb (tel.params, curveDyn, hz, sr) +
                                                 (spectralLive ? spectralAt (hz) : 0.0f)
                                           : stDb;
-            statY[(std::size_t) i] = yFromDb (stDb);
-            liveY[(std::size_t) i] = yFromDb (dyDb);
+            statCurveY[(std::size_t) i] = yFromDb (stDb);
+            liveCurveY[(std::size_t) i] = yFromDb (dyDb);
             if (i == 0)
             {
-                staticCurve.startNewSubPath (x, statY[0]);
-                dynCurve.startNewSubPath (x, liveY[0]);
+                staticCurve.startNewSubPath (x, statCurveY[0]);
+                dynCurve.startNewSubPath (x, liveCurveY[0]);
             }
             else
             {
-                staticCurve.lineTo (x, statY[(std::size_t) i]);
-                dynCurve.lineTo (x, liveY[(std::size_t) i]);
+                staticCurve.lineTo (x, statCurveY[(std::size_t) i]);
+                dynCurve.lineTo (x, liveCurveY[(std::size_t) i]);
             }
         }
 
         if (anyLiveDyn && !bypassed)
         {
-            dynRibbon.startNewSubPath (colX[0], statY[0]);
+            dynRibbon.startNewSubPath (colX[0], statCurveY[0]);
             for (int i = 1; i <= cols; ++i)
-                dynRibbon.lineTo (colX[(std::size_t) i], statY[(std::size_t) i]);
+                dynRibbon.lineTo (colX[(std::size_t) i], statCurveY[(std::size_t) i]);
             for (int i = cols; i >= 0; --i)
-                dynRibbon.lineTo (colX[(std::size_t) i], liveY[(std::size_t) i]);
+                dynRibbon.lineTo (colX[(std::size_t) i], liveCurveY[(std::size_t) i]);
             dynRibbon.closeSubPath();
             g.setColour (Palette::dynGlow.withAlpha (0.19f));
             g.fillPath (dynRibbon);

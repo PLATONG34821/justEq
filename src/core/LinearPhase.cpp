@@ -212,8 +212,9 @@ void LinearPhaseFir::design (const EqParams& p, Slot& out)
         for (std::size_t k = 0; k < nb; ++k)
         {
             const double f = k == 0 ? 0.0 : (double) k * sr / (double) taps;
-            g[k] *= std::pow (
-                10.0, 0.05 * EqEngine::bandResponseDb (b, 0.0f, p.gainScale, p.invert, f, sr, PhaseMode::LinearPhase));
+            g[k] *= juce::Decibels::decibelsToGain (
+                (double) EqEngine::bandResponseDb (b, 0.0f, p.gainScale, p.invert, f, sr, PhaseMode::LinearPhase),
+                -140.0);
         }
     }
 
@@ -315,11 +316,8 @@ void LinearPhaseFir::processBlock() noexcept
 
     for (int c = 0; c < 2; ++c)
     {
-        for (int i = 0; i < kBlock; ++i)
-        {
-            scratch[(std::size_t) i] = inPrev[(std::size_t) c][(std::size_t) i];
-            scratch[(std::size_t) (kBlock + i)] = inCur[(std::size_t) c][(std::size_t) i];
-        }
+        juce::FloatVectorOperations::copy (scratch.data(), inPrev[(std::size_t) c].data(), kBlock);
+        juce::FloatVectorOperations::copy (scratch.data() + kBlock, inCur[(std::size_t) c].data(), kBlock);
         blockFft.fft (scratch.data(), fdl[(std::size_t) c].data() + (std::size_t) fdlHead * bins);
         std::swap (inPrev[(std::size_t) c], inCur[(std::size_t) c]);
     }
@@ -330,8 +328,7 @@ void LinearPhaseFir::processBlock() noexcept
         accumulate (s, outCh == 0 ? kLL : kRR, outCh, acc.data());
         if (s.cross) accumulate (s, outCh == 0 ? kLR : kRL, 1 - outCh, acc.data());
         blockFft.ifft (acc.data(), scratch.data());
-        for (int i = 0; i < kBlock; ++i)
-            dst[(std::size_t) i] = scratch[(std::size_t) (kBlock + i)] / (2 * kBlock);
+        juce::FloatVectorOperations::multiply (dst.data(), scratch.data() + kBlock, 1.0 / (double) (2 * kBlock), kBlock);
     };
 
     const bool isFading = fading.load (std::memory_order_relaxed);

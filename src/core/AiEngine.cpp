@@ -52,8 +52,7 @@ namespace justeq
 {
 namespace
 {
-inline float clampf (float v, float lo, float hi) noexcept { return v < lo ? lo : (v > hi ? hi : v); }
-inline float silu (float x) noexcept { return x / (1.0f + std::exp (-clampf (x, -20.0f, 20.0f))); }
+inline float silu (float x) noexcept { return x / (1.0f + std::exp (-std::clamp (x, -20.0f, 20.0f))); }
 
 std::string fmtHz (float hz)
 {
@@ -351,7 +350,7 @@ void fitParametricBands (std::array<BandParams, kMaxBands>& bands, int& slot, in
             if (!loOk && !hiOk) break;
         }
         const float bwOct = std::max (0.45f, (float) span * (1.0f / 3.0f));
-        float q = clampf (1.41f / bwOct, 0.55f, 3.2f);
+        float q = std::clamp (1.41f / bwOct, 0.55f, 3.2f);
 
         BandParams bp{};
         bp.active = true;
@@ -367,25 +366,25 @@ void fitParametricBands (std::array<BandParams, kMaxBands>& bands, int& slot, in
         {
             bp.shape = BandShape::LowShelf;
             bp.q = 0.71f;
-            bp.freqHz = clampf (bp.freqHz * 1.25f, 70.0f, 220.0f);
+            bp.freqHz = std::clamp (bp.freqHz * 1.25f, 70.0f, 220.0f);
         }
         else if (highEdge)
         {
             bp.shape = BandShape::HighShelf;
             bp.q = 0.71f;
-            bp.freqHz = clampf (bp.freqHz * 0.85f, 5000.0f, 12000.0f);
+            bp.freqHz = std::clamp (bp.freqHz * 0.85f, 5000.0f, 12000.0f);
         }
         else
         {
             bp.shape = BandShape::Bell;
         }
 
-        const float g = clampf (rawGain, -maxCutDb, maxBoostDb);
+        const float g = std::clamp (rawGain, -maxCutDb, maxBoostDb);
         if (allowDynamic && g < -1.5f && bp.shape == BandShape::Bell && bandCrest[(std::size_t) bestB] > 4.2f)
         {
             // Intermittent mud / harshness: split into gentle static base + dynamic clamp
             bp.gainDb = std::round (g * 0.35f * 10.0f) * 0.1f;
-            bp.dynRangeDb = std::round (clampf (g * 0.85f, -maxCutDb, -1.0f) * 10.0f) * 0.1f;
+            bp.dynRangeDb = std::round (std::clamp (g * 0.85f, -maxCutDb, -1.0f) * 10.0f) * 0.1f;
             bp.dynAuto = true;
         }
         else
@@ -418,7 +417,7 @@ std::array<float, kNumProfiles> AiEngine::classify (const SignalFeatures& featur
     const auto v = features.toVector();
     std::array<float, model::kFeatDim> z{};
     for (int i = 0; i < model::kFeatDim; ++i)
-        z[(std::size_t) i] = clampf ((v[(std::size_t) i] - model::kFeatMean[(std::size_t) i]) /
+        z[(std::size_t) i] = std::clamp ((v[(std::size_t) i] - model::kFeatMean[(std::size_t) i]) /
                                          std::max (model::kFeatStd[(std::size_t) i], 1.0e-5f),
                                      -6.0f, 6.0f);
 
@@ -504,8 +503,8 @@ AiPrediction AiEngine::predictSmartLearn (const SignalFeatures& features, const 
         bp.active = true;
         bp.shape = BandShape::Bell;
         bp.freqHz = std::round (pk.freqHz);
-        bp.q = clampf (3.0f + 0.14f * (pk.prominenceDb - 16.0f), 3.0f, 5.5f);
-        const float cut = clampf (-(pk.prominenceDb - 14.0f) * 0.45f, -4.5f, -1.5f);
+        bp.q = std::clamp (3.0f + 0.14f * (pk.prominenceDb - 16.0f), 3.0f, 5.5f);
+        const float cut = std::clamp (-(pk.prominenceDb - 14.0f) * 0.45f, -4.5f, -1.5f);
         bp.gainDb = std::round (cut * 0.25f * 10.0f) * 0.1f;
         bp.dynRangeDb = std::round (cut * 0.85f * 10.0f) * 0.1f;
         bp.dynAuto = true;
@@ -581,7 +580,7 @@ std::array<float, kThirdOctBands> AiEngine::maskingCarve (const SpectralProfile&
         // Power share relative to the lead's strongest band: bands 10 dB under it count 1/10
         const float leadRelevance = std::pow (10.0f, 0.1f * (scSpec.bandRelDb[i] - leadPeakRel));
         if (leadRelevance < 0.05f) continue; // > 13 dB under the lead's own peak: not what makes it audible
-        clash[i] = clampf (margin + 12.0f, 0.0f, 24.0f) * leadRelevance * weight;
+        clash[i] = std::clamp (margin + 12.0f, 0.0f, 24.0f) * leadRelevance * weight;
     }
 
     // Accumulate each maskee's score on the masker band that causes it
@@ -662,7 +661,7 @@ AiPrediction AiEngine::predictSmartUnmask (const SpectralProfile& mainSpec, cons
         bp.freqHz = kThirdOctHz[(std::size_t) bestB];
         bp.gainDb = 0.0f; // pure dynamic carving: 0 dB whenever the trigger is quiet
         bp.q = bp.freqHz < 160.0f ? 1.6f : 1.9f;
-        bp.dynRangeDb = std::round (clampf (-2.5f - 0.18f * bestScore, -6.5f, -2.5f) * 10.0f) * 0.1f;
+        bp.dynRangeDb = std::round (std::clamp (-2.5f - 0.18f * bestScore, -6.5f, -2.5f) * 10.0f) * 0.1f;
         bp.dynAuto = true;
         bp.dynExtSc = triggerFromSidechain;
         pred.baseBands[(std::size_t) slot++] = bp;
@@ -686,7 +685,7 @@ AiPrediction AiEngine::matchReference (const SpectralProfile& trackSpec, const S
         if (trackSpec.bandAbsDb[b] < -68.0f && refSpec.bandAbsDb[b] < -68.0f) continue;
         // Softly taper extreme lows/highs so noise floor differences aren't boosted
         const float edgeTaper = (b <= 5 || b >= 28) ? 0.65f : 1.0f;
-        rawDelta[b] = clampf ((refSpec.bandRelDb[b] - trackSpec.bandRelDb[b]) * edgeTaper, -9.0f, 9.0f);
+        rawDelta[b] = std::clamp ((refSpec.bandRelDb[b] - trackSpec.bandRelDb[b]) * edgeTaper, -9.0f, 9.0f);
     }
     std::array<float, kThirdOctBands> delta{};
     for (std::size_t b = 4; b <= 29; ++b)
@@ -789,15 +788,15 @@ void AiEngine::refineOnAudio (AiPrediction& pred, float intensity, const float* 
 
 std::array<BandParams, kMaxBands> AiEngine::applyIntensity (const AiPrediction& base, float intensity)
 {
-    const float k = clampf (intensity, 0.5f, 1.5f);
+    const float k = std::clamp (intensity, 0.5f, 1.5f);
     auto out = base.baseBands;
     for (auto& b : out)
     {
         if (!b.active) continue;
         if (shapeUsesGain (b.shape))
         {
-            b.gainDb = clampf (std::round (b.gainDb * k * 10.0f) * 0.1f, -24.0f, 24.0f);
-            b.dynRangeDb = clampf (std::round (b.dynRangeDb * k * 10.0f) * 0.1f, -24.0f, 24.0f);
+            b.gainDb = std::clamp (std::round (b.gainDb * k * 10.0f) * 0.1f, -24.0f, 24.0f);
+            b.dynRangeDb = std::clamp (std::round (b.dynRangeDb * k * 10.0f) * 0.1f, -24.0f, 24.0f);
         }
     }
     return out;

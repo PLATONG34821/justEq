@@ -24,10 +24,7 @@ void SpectralDynamics::prepare (double sampleRate)
     bins = fftSize / 2 + 1;
     ringSize = 4 * fftSize;
     ringMask = ringSize - 1;
-    int order = 0;
-    while ((1 << order) < fftSize)
-        ++order;
-    fft.init (order);
+    fft.init (juce::findHighestSetBit ((juce::uint32) fftSize));
 
     window.resize ((std::size_t) frame);
     for (int i = 0; i < frame; ++i)
@@ -64,7 +61,7 @@ void SpectralDynamics::prepare (double sampleRate)
 
     for (int i = 0; i < kDisplayPoints; ++i)
     {
-        const double f = 20.0 * std::pow (1000.0, (double) i / (double) (kDisplayPoints - 1));
+        const double f = juce::mapToLog10 ((double) i / (double) (kDisplayPoints - 1), 20.0, 20000.0);
         displayBin[(std::size_t) i] = std::clamp ((int) std::round (f / binHz), 1, bins - 1);
     }
 
@@ -289,7 +286,7 @@ void SpectralDynamics::processFrame() noexcept
         {
             const auto a = 0.5 * (specSc[k] + std::conj (specSc[(N - k) % N]));
             const auto b = std::complex<double> (0.0, -0.5) * (specSc[k] - std::conj (specSc[(N - k) % N]));
-            scMagDb[k] = 20.0 * std::log10 (std::max (std::abs (a), std::abs (b)) * magNorm + 1.0e-9);
+            scMagDb[k] = juce::Decibels::gainToDecibels (std::max (std::abs (a), std::abs (b)) * magNorm, -180.0);
         }
     }
 
@@ -352,7 +349,8 @@ void SpectralDynamics::processFrame() noexcept
                 ga += tap[t + 2] * gainDb[laneA * B + kk];
                 gb += tap[t + 2] * gainDb[(laneA + 1) * B + kk];
             }
-            const std::complex<double> g (std::pow (10.0, 0.05 * ga), std::pow (10.0, 0.05 * gb));
+            const std::complex<double> g (juce::Decibels::decibelsToGain (ga, -180.0),
+                                          juce::Decibels::decibelsToGain (gb, -180.0));
             dst[k] = g;
             if (k > 0 && k < B - 1) dst[N - k] = g;
         }

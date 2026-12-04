@@ -345,14 +345,13 @@ void justEqProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
     const float* extScR = (hasScBus && scBuf.getNumChannels() > 1) ? scBuf.getReadPointer (1) : extScL;
 
     const auto params = readParams();
-    const float inGainLin = std::pow (10.0f, params.inputGainDb * 0.05f);
+    const float inGainLin = juce::Decibels::decibelsToGain (params.inputGainDb);
 
     // 1. Push pre-EQ audio + optional sidechain into lock-free AI FIFO and live pre/SC spectrum rings.
     auto cleanSample = [] (float v) noexcept { return std::isfinite (v) ? v : 0.0f; };
     float scPeak = 0.0f;
     {
-        int s1 = 0, n1 = 0, s2 = 0, n2 = 0;
-        audioFifo.prepareToWrite (n, s1, n1, s2, n2);
+        const auto scope = audioFifo.write (n);
         auto writeSeg = [&] (int dst, int srcOff, int count)
         {
             for (int i = 0; i < count; ++i)
@@ -369,9 +368,8 @@ void justEqProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
                 scPeak = std::max ({ scPeak, std::fabs (sl), std::fabs (sr) });
             }
         };
-        if (n1 > 0) writeSeg (s1, 0, n1);
-        if (n2 > 0) writeSeg (s2, n1, n2);
-        audioFifo.finishedWrite (n1 + n2);
+        if (scope.blockSize1 > 0) writeSeg (scope.startIndex1, 0, scope.blockSize1);
+        if (scope.blockSize2 > 0) writeSeg (scope.startIndex2, scope.blockSize1, scope.blockSize2);
     }
     scSignalActive.store (hasScBus && scPeak > 0.0008f, std::memory_order_relaxed);
 
@@ -798,13 +796,7 @@ void justEqProcessor::run()
     {
         if (analyzerNeedsPrepare.exchange (false, std::memory_order_acq_rel))
         {
-            const int stale = audioFifo.getNumReady();
-            if (stale > 0)
-            {
-                int s1 = 0, n1 = 0, s2 = 0, n2 = 0;
-                audioFifo.prepareToRead (stale, s1, n1, s2, n2);
-                audioFifo.finishedRead (n1 + n2);
-            }
+            if (const int stale = audioFifo.getNumReady(); stale > 0) (void) audioFifo.read (stale);
             localLearnRate = currentSampleRate.load (std::memory_order_relaxed);
             analyzer.prepare (localLearnRate);
             learnAudioPendingL.clear();
@@ -854,24 +846,29 @@ void justEqProcessor::run()
         while (ready > 0 && !threadShouldExit() && !stopWorker.load (std::memory_order_relaxed))
         {
             const int chunk = std::min (ready, (int) tempL.size());
-            int s1 = 0, n1 = 0, s2 = 0, n2 = 0;
-            audioFifo.prepareToRead (chunk, s1, n1, s2, n2);
-            if (n1 > 0)
+            int count = 0;
             {
-                std::copy_n (fifoMainL.data() + s1, n1, tempL.data());
-                std::copy_n (fifoMainR.data() + s1, n1, tempR.data());
-                std::copy_n (fifoScL.data() + s1, n1, tempScL.data());
-                std::copy_n (fifoScR.data() + s1, n1, tempScR.data());
+                const auto scope = audioFifo.read (chunk);
+                if (scope.blockSize1 > 0)
+                {
+                    std::copy_n (fifoMainL.data() + scope.startIndex1, scope.blockSize1, tempL.data());
+                    std::copy_n (fifoMainR.data() + scope.startIndex1, scope.blockSize1, tempR.data());
+                    std::copy_n (fifoScL.data() + scope.startIndex1, scope.blockSize1, tempScL.data());
+                    std::copy_n (fifoScR.data() + scope.startIndex1, scope.blockSize1, tempScR.data());
+                }
+                if (scope.blockSize2 > 0)
+                {
+                    std::copy_n (fifoMainL.data() + scope.startIndex2, scope.blockSize2,
+                                 tempL.data() + scope.blockSize1);
+                    std::copy_n (fifoMainR.data() + scope.startIndex2, scope.blockSize2,
+                                 tempR.data() + scope.blockSize1);
+                    std::copy_n (fifoScL.data() + scope.startIndex2, scope.blockSize2,
+                                 tempScL.data() + scope.blockSize1);
+                    std::copy_n (fifoScR.data() + scope.startIndex2, scope.blockSize2,
+                                 tempScR.data() + scope.blockSize1);
+                }
+                count = scope.blockSize1 + scope.blockSize2;
             }
-            if (n2 > 0)
-            {
-                std::copy_n (fifoMainL.data() + s2, n2, tempL.data() + n1);
-                std::copy_n (fifoMainR.data() + s2, n2, tempR.data() + n1);
-                std::copy_n (fifoScL.data() + s2, n2, tempScL.data() + n1);
-                std::copy_n (fifoScR.data() + s2, n2, tempScR.data() + n1);
-            }
-            const int count = n1 + n2;
-            audioFifo.finishedRead (count);
             for (int i = 0; i < count; ++i)
             {
                 pubRing[(std::size_t) pubWrite] = 0.5f * (tempL[(std::size_t) i] + tempR[(std::size_t) i]);
@@ -884,22 +881,25 @@ void justEqProcessor::run()
             if (learningState.load (std::memory_order_relaxed) &&
                 !learnResetRequested.load (std::memory_order_acquire) &&
                 localLearnGen == learnGeneration.load (std::memory_order_acquire) &&
-                learnAudioPendingL.size() < (std::size_t) (15.0 * localLearnRate))
+                learnAudioPendingL.size() < (std::size_t) (15.0 * localLearnRate) && count > 0)
             {
-                float peak = 0.0f, scPeak = 0.0f;
-                for (int i = 0; i < count; ++i)
+                auto absPeak = [count] (const float* a, const float* b)
                 {
-                    peak = std::max ({ peak, std::fabs (tempL[(std::size_t) i]), std::fabs (tempR[(std::size_t) i]) });
-                    scPeak = std::max (
-                        { scPeak, std::fabs (tempScL[(std::size_t) i]), std::fabs (tempScR[(std::size_t) i]) });
-                }
-                if (peak > 0.00126f) // -58 dBFS gate
+                    const auto mmA = juce::FloatVectorOperations::findMinAndMax (a, count);
+                    const auto mmB = juce::FloatVectorOperations::findMinAndMax (b, count);
+                    return std::max ({ std::fabs (mmA.getStart()), std::fabs (mmA.getEnd()),
+                                       std::fabs (mmB.getStart()), std::fabs (mmB.getEnd()) });
+                };
+                const float gateLin = juce::Decibels::decibelsToGain (-58.0f);
+                if (absPeak (tempL.data(), tempR.data()) > gateLin)
                 {
                     learnAudioPendingL.insert (learnAudioPendingL.end(), tempL.begin(), tempL.begin() + count);
                     learnAudioPendingR.insert (learnAudioPendingR.end(), tempR.begin(), tempR.begin() + count);
                     learnScPendingL.insert (learnScPendingL.end(), tempScL.begin(), tempScL.begin() + count);
                     learnScPendingR.insert (learnScPendingR.end(), tempScR.begin(), tempScR.begin() + count);
-                    if (scPeak > 0.00126f && scBusAvailable.load (std::memory_order_relaxed)) learnSawExtSc = true;
+                    if (absPeak (tempScL.data(), tempScR.data()) > gateLin &&
+                        scBusAvailable.load (std::memory_order_relaxed))
+                        learnSawExtSc = true;
                 }
             }
         }
@@ -1184,25 +1184,21 @@ juce::String justEqProcessor::analyzeReferenceFile (const juce::File& file, cons
     const int len = (int) std::min<juce::int64> (total - start, (juce::int64) (reader->sampleRate * 60.0));
     if (len < 4096) return "The reference audio is too short.";
 
-    std::vector<float> refL, refR;
-    refL.reserve ((std::size_t) len);
-    refR.reserve ((std::size_t) len);
+    juce::AudioBuffer<float> refBuf (2, len);
+    refBuf.clear();
     constexpr int kChunk = 65536;
-    juce::AudioBuffer<float> chunkBuf (2, kChunk);
     for (int done = 0; done < len;)
     {
         if (cancel != nullptr && cancel->load (std::memory_order_acquire)) return {};
         const int n = std::min (kChunk, len - done);
-        chunkBuf.clear();
-        if (!reader->read (&chunkBuf, 0, n, start + done, true, true))
+        if (!reader->read (&refBuf, done, n, start + done, true, true))
             return "Couldn't read " + file.getFileName() + ".";
-        refL.insert (refL.end(), chunkBuf.getReadPointer (0), chunkBuf.getReadPointer (0) + n);
-        refR.insert (refR.end(), chunkBuf.getReadPointer (1), chunkBuf.getReadPointer (1) + n);
         done += n;
     }
 
     if (cancel != nullptr && cancel->load (std::memory_order_acquire)) return {};
-    outSpec = justeq::analyzeSpectrum (refL.data(), refR.data(), refL.size(), reader->sampleRate, cancel);
+    outSpec = justeq::analyzeSpectrum (refBuf.getReadPointer (0), refBuf.getReadPointer (1), (std::size_t) len,
+                                       reader->sampleRate, cancel);
     if (!outSpec.valid) return "The reference audio is silent.";
     return {};
 }
