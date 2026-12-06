@@ -1201,6 +1201,40 @@ int main()
         coldLp.finishLinearPhaseDesign();
         check (coldLp.isLinearPhaseSettled(), "Offline cold-start LinearPhase settles immediately on demand");
 
+        // All Pass is phase-only: Linear Phase must still apply it (as a series IIR after the FIR), staying flat in magnitude
+        {
+            EqParams apLp;
+            apLp.phaseMode = PhaseMode::LinearPhase;
+            apLp.bands[0] = { true, false, BandShape::AllPass, 1000.0f, 0.0f, 1.0f, 1, BandStereo::Stereo, 0.0f, -20.0f,
+                              true, false };
+            const std::size_t n = 48000;
+            auto render = [&] (const EqParams& p, bool impulse, double f)
+            {
+                std::vector<float> l (n), r (n);
+                for (std::size_t i = 0; i < n; ++i)
+                    l[i] = r[i] = impulse ? (i == 0 ? 1.0f : 0.0f)
+                                          : 0.25f * (float) std::sin (2.0 * std::numbers::pi * f * (double) i / sr);
+                EqEngine eq;
+                eq.prepare (sr);
+                eq.setParams (p, true);
+                eq.finishLinearPhaseDesign();
+                for (std::size_t pos = 0; pos < n; pos += 512)
+                    eq.process (l.data() + pos, r.data() + pos, std::min<std::size_t> (512, n - pos));
+                return l;
+            };
+            EqParams flatLp;
+            flatLp.phaseMode = PhaseMode::LinearPhase;
+            const auto irAp = render (apLp, true, 0.0), irFlat = render (flatLp, true, 0.0);
+            double diff = 0.0;
+            for (std::size_t i = 0; i < n; ++i)
+                diff = std::max (diff, (double) std::fabs (irAp[i] - irFlat[i]));
+            const auto tone = render (apLp, false, 1000.0);
+            const double gain = 20.0 * std::log10 (toneAmp (tone, n / 2, n, 1000.0, sr) / 0.25);
+            check (diff > 0.05 && std::fabs (gain) < 0.05,
+                   "Linear Phase still applies All Pass (impulse differs by " + std::to_string (diff) +
+                       ", magnitude " + std::to_string (gain) + " dB)");
+        }
+
         // Narrowband profileFromBandDb
         std::array<float, kThirdOctBands> narrow{};
         narrow.fill (-120.0f);

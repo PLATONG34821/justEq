@@ -5,7 +5,7 @@
 
 namespace justeq::curve
 {
-inline constexpr Weights kTrainedWeights{
+inline constexpr ModelWeights<kSpecIn + 4> kLegacyWeights{
     true,
     { { -0.085849f, 0.207867f,  0.032624f,  -0.133526f, -0.033086f, 0.247301f,  -0.052434f, 0.207756f,  -0.054723f,
         0.195981f,  -0.001080f, -0.114607f, -0.177805f, -0.079312f, -0.054445f, 0.172226f,  0.241116f,  0.174278f,
@@ -1240,4 +1240,5 @@ inline constexpr Weights kTrainedWeights{
         0.026732f,  0.015937f,  -0.020124f, -0.003138f, -0.000405f, -0.007018f, -0.042243f, -0.058186f, -0.073260f,
         -0.056315f, -0.060328f, -0.062661f, -0.044466f, -0.027792f, -0.056975f, -0.034678f, -0.017578f } }
 };
+inline constexpr Weights kTrainedWeights = expandLegacyWeights (kLegacyWeights);
 } // namespace justeq::curve

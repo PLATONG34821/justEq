@@ -254,6 +254,30 @@ double butterworthQ (int j, int sections, bool hasFirstOrder) noexcept
     const double angle = (2.0 * (double) (sections - 1 - j) + 1.0) * std::numbers::pi / (2.0 * (double) order);
     return 0.5 / std::sin (angle);
 }
+
+// Cut-filter layout shared by the audio path (updateBandFilter) and the display/FIR response (bandResponseDb) so
+// the curve the user sees can never drift from what the engine runs.
+struct CutLayout
+{
+    bool hasPole;
+    int numSvf;
+};
+
+CutLayout cutLayout (int slopeIdx) noexcept
+{
+    static constexpr int kOrders[] = { 1, 2, 3, 4, 6, 8 }; // 6, 12, 18, 24, 36, 48 dB/oct
+    const int order = kOrders[std::clamp (slopeIdx, 0, 5)];
+    return { order % 2 == 1, order / 2 };
+}
+
+// User Q scales only the sharpest section (0.7071 = pure Butterworth).
+double cutSectionQ (int section, const CutLayout& l, double userQ) noexcept
+{
+    const double qScale = std::clamp (userQ / 0.70710678, 0.4, 8.0);
+    return butterworthQ (section, l.numSvf, l.hasPole) * (section == l.numSvf - 1 ? qScale : 1.0);
+}
+
+double tiltShelfQ (double userQ) noexcept { return std::clamp (userQ * 0.5, 0.25, 1.5); }
 } // namespace
 
 void EqEngine::setupCharacter (Character c)
@@ -594,22 +618,17 @@ void EqEngine::updateBandFilter (BandState& bs, const BandParams& bp, double eff
     if (bp.shape == BandShape::LowCut || bp.shape == BandShape::HighCut)
     {
         const bool isHp = (bp.shape == BandShape::LowCut);
-        const int order =
-            bp.slopeIdx == 0
-                ? 1
-                : (bp.slopeIdx == 1 ? 2 : (bp.slopeIdx == 2 ? 3 : (bp.slopeIdx == 3 ? 4 : (bp.slopeIdx == 4 ? 6 : 8))));
-        bs.useOnePole = (order % 2 == 1);
-        bs.numSvf = order / 2;
+        const auto layout = cutLayout (bp.slopeIdx);
+        bs.useOnePole = layout.hasPole;
+        bs.numSvf = layout.numSvf;
         if (bs.useOnePole)
         {
             bs.poleL.set (bs.sFreq, rate, isHp, matched);
             bs.poleR.set (bs.sFreq, rate, isHp, matched);
         }
-        // User Q scales the sharpest section slightly (0.7071 = pure Butterworth default at Q=0.71).
-        const double qScale = std::clamp (bs.sQ / 0.70710678, 0.4, 8.0);
         for (int s = 0; s < bs.numSvf; ++s)
         {
-            const double secQ = butterworthQ (s, bs.numSvf, bs.useOnePole) * (s == bs.numSvf - 1 ? qScale : 1.0);
+            const double secQ = cutSectionQ (s, layout, bs.sQ);
             double g, k, m0, m1, m2;
             designSection (matched, bp.shape, bs.sFreq, 0.0, secQ, rate, g, k, m0, m1, m2);
             bs.secL[s].setCoeffs (g, k, m0, m1, m2);
@@ -621,7 +640,7 @@ void EqEngine::updateBandFilter (BandState& bs, const BandParams& bp, double eff
         bs.useOnePole = false;
         bs.numSvf = 2;
         const double halfG = 0.5 * effectiveGainDb; // positive gain tilts bright (+highs, -lows)
-        const double shelfQ = std::clamp (bs.sQ * 0.5, 0.25, 1.5);
+        const double shelfQ = tiltShelfQ (bs.sQ);
         double g, k, m0, m1, m2;
         designSection (matched, BandShape::LowShelf, bs.sFreq, -halfG, shelfQ, rate, g, k, m0, m1, m2);
         bs.secL[0].setCoeffs (g, k, m0, m1, m2);
@@ -652,8 +671,11 @@ void EqEngine::processBandsAtRate (double& l, double& r, double scL, double scR,
         auto& bs = bands[(std::size_t) idx];
 
         // Linear Phase: the static curve lives in the FIR; only bands with dynamics run here, at 0 dB static
-        if (dynamicOnly && (bp.dynSpectral || !shapeUsesGain (bp.shape) ||
-                            (std::fabs (bs.sDynRange) <= 0.02 && std::fabs (bs.dynGainDb) < 1.0e-4)))
+        // All Pass is phase-only (flat magnitude, so absent from the FIR) and LTI, so it simply runs here in series.
+        const bool allPass = bp.shape == BandShape::AllPass;
+        if (dynamicOnly && !allPass &&
+            (bp.dynSpectral || !shapeUsesGain (bp.shape) ||
+             (std::fabs (bs.sDynRange) <= 0.02 && std::fabs (bs.dynGainDb) < 1.0e-4)))
         {
             bs.dynGainDb = 0.0;
             return;
@@ -865,6 +887,27 @@ BlockMeters EqEngine::process (float* left, float* right, std::size_t numSamples
         }
     }
 
+    // Parameters are constant within a block, so settled inactive bands are snapped to their target once here
+    // (activation never chirps) and left out of the per-sample smoothing loop altogether.
+    std::array<int, kMaxBands> smoothedBands{};
+    int numSmoothed = 0;
+    for (int b = 0; b < kMaxBands; ++b)
+    {
+        const auto& bp = target.bands[(std::size_t) b];
+        auto& bs = bands[(std::size_t) b];
+        if (!bp.active && bs.sBandMix <= 1.0e-4)
+        {
+            bs.sFreq = bp.freqHz;
+            bs.sQ = bp.q;
+            bs.sGain = 0.0;
+            bs.sDynRange = 0.0;
+        }
+        else
+        {
+            smoothedBands[(std::size_t) numSmoothed++] = b;
+        }
+    }
+
     double inPeak = 0.0, outPeak = 0.0;
     std::array<double, kMaxBands> peakDyn{};
 
@@ -875,21 +918,13 @@ BlockMeters EqEngine::process (float* left, float* right, std::size_t numSamples
         sGainScale = c * sGainScale + oneMinusC * target.gainScale;
         sBypassMix = c * sBypassMix + oneMinusC * targetActive;
 
-        for (int b = 0; b < kMaxBands; ++b)
+        for (int n = 0; n < numSmoothed; ++n)
         {
+            const int b = smoothedBands[(std::size_t) n];
             const auto& bp = target.bands[(std::size_t) b];
             auto& bs = bands[(std::size_t) b];
             const double targetMix = (bp.active && !bp.bypass) ? 1.0 : 0.0;
             bs.sBandMix = c * bs.sBandMix + oneMinusC * targetMix;
-            if (!bp.active && bs.sBandMix <= 1.0e-4)
-            {
-                // Keep inactive band snapped at target freq/Q so activation never chirps
-                bs.sFreq = bp.freqHz;
-                bs.sQ = bp.q;
-                bs.sGain = 0.0;
-                bs.sDynRange = 0.0;
-                continue;
-            }
             bs.sFreq = c * bs.sFreq + oneMinusC * bp.freqHz;
             bs.sGain = c * bs.sGain + oneMinusC * bp.gainDb;
             bs.sQ = c * bs.sQ + oneMinusC * bp.q;
@@ -1117,17 +1152,11 @@ float EqEngine::bandResponseDb (const BandParams& b, float dynOffsetDb, float ga
     if (b.shape == BandShape::LowCut || b.shape == BandShape::HighCut)
     {
         const bool isHp = (b.shape == BandShape::LowCut);
-        const int order =
-            b.slopeIdx == 0
-                ? 1
-                : (b.slopeIdx == 1 ? 2 : (b.slopeIdx == 2 ? 3 : (b.slopeIdx == 3 ? 4 : (b.slopeIdx == 4 ? 6 : 8))));
-        const bool hasPole = (order % 2 == 1);
-        const int nSvf = order / 2;
-        if (hasPole) magSq *= onePoleMagSq (b.freqHz, freqHz, rate, isHp, analog, matched);
-        const double qScale = std::clamp ((double) b.q / 0.70710678, 0.4, 8.0);
-        for (int s = 0; s < nSvf; ++s)
+        const auto layout = cutLayout (b.slopeIdx);
+        if (layout.hasPole) magSq *= onePoleMagSq (b.freqHz, freqHz, rate, isHp, analog, matched);
+        for (int s = 0; s < layout.numSvf; ++s)
         {
-            const double secQ = butterworthQ (s, nSvf, hasPole) * (s == nSvf - 1 ? qScale : 1.0);
+            const double secQ = cutSectionQ (s, layout, b.q);
             double g, k, m0, m1, m2;
             designSection (b.shape, b.freqHz, 0.0, secQ, rate, g, k, m0, m1, m2);
             magSq *= svfSectionMagSq (g, k, m0, m1, m2, freqHz, rate);
@@ -1136,7 +1165,7 @@ float EqEngine::bandResponseDb (const BandParams& b, float dynOffsetDb, float ga
     else if (b.shape == BandShape::TiltShelf)
     {
         const double halfG = 0.5 * effGain;
-        const double shelfQ = std::clamp ((double) b.q * 0.5, 0.25, 1.5);
+        const double shelfQ = tiltShelfQ (b.q);
         double g, k, m0, m1, m2;
         designSection (BandShape::LowShelf, b.freqHz, -halfG, shelfQ, rate, g, k, m0, m1, m2);
         magSq *= svfSectionMagSq (g, k, m0, m1, m2, freqHz, rate);

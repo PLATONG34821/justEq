@@ -81,10 +81,10 @@ See [DAW_TESTING.md](DAW_TESTING.md) for the manual DAW verification checklist.
 - **Filter topology & phase modes:** 12 bands of 64-bit (`double`) Cytomic TPT/ZDF State Variable Filters with ~8 ms parameter smoothing and audio-rate dynamic modulation; 6–48 dB/oct cuts cascade ascending-Q Butterworth sections.
   - **Zero Latency (0 samples):** uses Vicanek magnitude-matched digital coefficients mapped onto the TPT SVF so curves keep their analog shape up to Nyquist without sacrificing modulation safety.
   - **Natural Phase (23 samples PDC):** wraps the SVFs in a 47-tap Kaiser-windowed linear-phase halfband 2× oversampler (`β = 10.6`, >108 dB stopband, >120 dB passband SNR).
-  - **Linear Phase:** samples all static bands onto a symmetric Kaiser-windowed FIR (`β = 8`: 8192 / 16384 / 32768 taps at 44.1/48 kHz for Low / Medium / High = 4608 / 8704 / 16896 samples latency, doubled at 88.2/96 kHz and again above), folds M/S bands into a 2×2 L/R matrix, and runs a 512-sample uniformly partitioned FFT convolver with background redesign and crossfaded swaps. Dynamic bands run as zero-latency SVFs delayed to match; All Pass has no effect in this mode.
+  - **Linear Phase:** samples all static bands onto a symmetric Kaiser-windowed FIR (`β = 8`: 8192 / 16384 / 32768 taps at 44.1/48 kHz for Low / Medium / High = 4608 / 8704 / 16896 samples latency, doubled at 88.2/96 kHz and again above), folds M/S bands into a 2×2 L/R matrix, and runs a 512-sample uniformly partitioned FFT convolver with background redesign and crossfaded swaps. Dynamic bands run as zero-latency SVFs delayed to match; All Pass (phase-only, so absent from the FIR) runs as a series IIR after the FIR and still shapes phase in this mode.
 - **Dynamic EQ, Spectral dynamics & Tame:** bass dynamic bands blend the SVF quadrature bandpass/lowpass states below 400 Hz to cancel 2f envelope ripple. **Spectral** mode and **Tame** (slot 13, 60 Hz–16 kHz) share a 2× zero-padded, 75%-overlapped STFT stage (1024-sample Hann frames at ≤50 kHz = 1536 samples latency; 2048/4096 at higher rates) that attenuates narrow peaks relative to a ±1/6-octave smoothed envelope and windows the gain mask impulse response to prevent wrap-around. Latency is added only while Tame or a Spectral band is active.
 - **Analog Character:** `Clean`, `Subtle`, and `Warm` apply first-order ADAA `tanh` waveshaping to each active gain band's wet − dry difference signal (`Warm` adds an even-harmonic bias).
-- **Smart Learn & Match Reference:** classifies 9 source profiles using a 26-feature MLP (`ModelWeights.h`: `26 -> 64 SiLU -> 9 Softmax`, trained on MUSDB18-HQ + Slakh2100), predicts tonal corrections with `CurveModel` (`CurveModel.h` / `CurveModelWeights.h`: `32 -> 96 SiLU -> 64 SiLU -> 26`), detects narrowband resonances (`> 18.5 dB` prominence via 4096-pt FFT plus 4× decimated bass FFT), applies safe sub-rumble HPF floors (`TargetCurves.h`), and verifies gains on the 15 s buffer (`AiEngine::refineOnAudio()`). **Match Reference** fits 6–8 static bands via greedy placement and Levenberg-Marquardt optimization with Ceres Solver.
+- **Smart Learn & Match Reference:** classifies 9 source profiles using a 26-feature MLP (`ModelWeights.h`: `26 -> 64 SiLU -> 9 Softmax`, trained on MUSDB18-HQ + Slakh2100), predicts tonal corrections with `CurveModel` (`CurveModel.h` / `CurveModelWeights.h`: `38 -> 96 SiLU -> 64 SiLU -> 26`), detects narrowband resonances (`> 18.5 dB` prominence via 4096-pt FFT plus 4× decimated bass FFT), applies safe sub-rumble HPF floors (`TargetCurves.h`), and verifies gains on the 15 s buffer (`AiEngine::refineOnAudio()`). **Match Reference** fits 6–8 static bands via greedy placement and Levenberg-Marquardt optimization with Ceres Solver.
 - **Smart Unmask & `InstanceShare`:** applies a Bark-scale asymmetric excitation model (−25 dB/Bark below, −10 dB/Bark above) to carve dynamic cuts on the masking track (Hafezi & Reiss, JAES 2015). `InstanceShare` writes 1/3-octave spectra from each instance's analysis thread (~10×/s, 2 s heartbeat) into a 32-slot memory-mapped file (`instances.shm`) with per-slot sequence locks; the audio thread never touches it. Hosts that sandbox plug-in processes into separate data folders simply show no peers.
 
 ## Third-party licences
@@ -113,3 +113,28 @@ python3 shared/sync.py --check
 ```
 
 See [justAudio `CONVENTIONS.md`](https://github.com/PLATONG34821/justAudio/blob/main/CONVENTIONS.md) for suite naming, plug-in IDs, code formatting, and release rules.
+
+### Paired EQ training experiment
+
+Build `justeq_learn_eval` and run from the justEq checkout.
+
+```sh
+./build/justeq_learn_eval /path/to/eq-pairs --paired --train-curve build/PairedCurveModelWeights.h
+```
+
+Use `<split>/<song-id>/<instrument>/<pair-id>/before.wav` and `after.wav`.
+The splits are `train`, `validation`, and `test`. Keep every take and mix of the same source song under
+the same song ID and in one split. Each split needs audible examples of `vocal`, `drums`, `bass`,
+`acoustic-guitar`, and `electric-guitar`. Optional groups include `piano-keys`, `organ`, `saxophone`, and `acoustic-piano`.
+Each optional group contributes to training and to scores in the splits where it has audible pairs. Export the same performance with identical alignment,
+sample rate, length, and channel layout. Apply only EQ in the after export.
+Keep session and mix references with the data for auditioning.
+
+The experiment starts from the shipped curve and samples instruments uniformly, then songs within each instrument.
+Validation averages the error across songs within each instrument, then averages the instrument scores.
+Use `--adapt-groups-and-output` to fine-tune the instrument flags and output layer while preserving
+the learned spectral features. The evaluator reports held-out spectral error by song and instrument
+before and after the shipped and candidate curves. Use `--fine-tune-group acoustic-piano` to train and
+score only acoustic-piano pairs while adapting that group's input weights. The shared weights and weights for
+all other groups are preserved during this experiment. This measures curve accuracy before EQ band fitting.
+The candidate header belongs in the build directory. Smart Learn still uses its existing runtime class mapping.
