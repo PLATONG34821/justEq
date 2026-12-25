@@ -39,7 +39,11 @@ void LinearPhaseFir::stopWorker()
 {
     if (worker.joinable())
     {
-        quit.store (true, std::memory_order_release);
+        {
+            const std::lock_guard<std::mutex> lk (wakeMutex);
+            quit.store (true, std::memory_order_release);
+        }
+        wakeCv.notify_all();
         worker.join();
     }
     quit.store (false, std::memory_order_release);
@@ -142,12 +146,16 @@ bool LinearPhaseFir::isSettled() const
 
 void LinearPhaseFir::workerLoop()
 {
+    juce::ScopedNoDenormals noDenormals;
     while (!quit.load (std::memory_order_acquire))
     {
         if (requested.load (std::memory_order_acquire) == designed.load (std::memory_order_relaxed) ||
             ready.load (std::memory_order_acquire) >= 0 || fading.load (std::memory_order_acquire))
         {
-            std::this_thread::sleep_for (std::chrono::milliseconds (2));
+            const auto waitMs = modeActive.load (std::memory_order_relaxed) ? std::chrono::milliseconds (4)
+                                                                            : std::chrono::milliseconds (50);
+            std::unique_lock<std::mutex> lk (wakeMutex);
+            wakeCv.wait_for (lk, waitMs, [this] { return quit.load (std::memory_order_acquire); });
             continue;
         }
 

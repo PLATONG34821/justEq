@@ -74,7 +74,7 @@ private:
     std::vector<double> inL, inR, inScL, inScR; // input rings (ringSize)
     std::vector<double> outL, outR;             // overlap-add accumulators (ringSize)
     std::vector<std::complex<double>> specL, specR, specSc, mask;
-    std::vector<double> magDb, scMagDb, env, scEnv, gainDb, targetDb, prefix, power, scratchDb;
+    std::vector<double> magDb, scMagDb, env, gainDb, targetDb, prefix, power, scratchDb;
     std::vector<int> envLo, envHi;
     std::array<Band, kBands> bands{};
     bool anyExtSc = false;

@@ -5,6 +5,7 @@
 #include <array>
 #include <atomic>
 #include <complex>
+#include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -46,6 +47,11 @@ public:
     void prepare (double sampleRate);
     void reset();
     int latency() const { return taps / 2 + kBlock; }
+
+    /** Real-time safe: tells the designer thread whether Linear Phase is currently selected (saves idle wakeups). */
+    void setActive (bool activeNow) noexcept { modeActive.store (activeNow, std::memory_order_relaxed); }
+    /** Non-real-time: nudge the designer thread immediately when switching to Linear Phase from the message thread. */
+    void wake() noexcept { wakeCv.notify_one(); }
 
     /** Real-time safe: ask for a filter matching `p` (designed in the background, then crossfaded in).
         Returns false if the designer was busy copying the previous request; call again next block. */
@@ -95,8 +101,10 @@ private:
     // Design requests (audio thread -> worker, lock-free on audio thread; designMutex only serializes worker & designNow)
     std::atomic_flag reqLock = ATOMIC_FLAG_INIT;
     std::unique_ptr<EqParams> pending;
-    std::mutex designMutex;
+    std::mutex designMutex, wakeMutex;
+    std::condition_variable wakeCv;
     std::atomic<unsigned> requested{ 0 }, designed{ 0 }, installed{ 0 };
+    std::atomic<bool> modeActive{ false };
     std::atomic<bool> quit{ false };
     std::thread worker;
 };

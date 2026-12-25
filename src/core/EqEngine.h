@@ -215,6 +215,7 @@ public:
         instead of waiting for the background designer and crossfade. Not real-time safe. */
     void finishLinearPhaseDesign();
     bool isLinearPhaseSettled() const { return !firAvailable || (fir.isSettled() && !firDirty); }
+    void wakeLinearPhase() noexcept { if (firAvailable) fir.wake(); }
 
     /** Process stereo (or mono when right == nullptr) audio in-place, with optional external sidechain. */
     BlockMeters process (float* left, float* right, std::size_t numSamples, const float* extScLeft = nullptr,

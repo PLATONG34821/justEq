@@ -6,17 +6,36 @@
 
 namespace justeq::ui
 {
-static constexpr float pillScale = 0.40f, pillIconGap = 7.0f;
-static juce::Font pillFont (int height) { return capsFont (std::min (11.5f, (float) height * pillScale)); }
-static float pillIconSize (int height) { return std::min (14.0f, std::round ((float) height * pillScale)); }
+static juce::Font pillFont (int height)
+{
+    return capsFont (std::min (buttonMetrics.pillMaxText, (float) height * buttonMetrics.pillScale));
+}
+static float pillIconSize (int height)
+{
+    return std::min (14.0f, std::round ((float) height * buttonMetrics.pillScale));
+}
 
 int PillButton::idealWidth (int height) const
 {
     if (getButtonText().isEmpty()) return height;
-    const auto f = pillFont (height);
-    const float textW = juce::GlyphArrangement::getStringWidth (f, getButtonText().toUpperCase());
-    const float iconW = icon.isEmpty() ? 0.0f : pillIconSize (height) * iconScale + pillIconGap;
-    return (int) std::ceil (textW + iconW) + 2 * juce::jmax (13, height / 2 - 2);
+    const float textW = juce::GlyphArrangement::getStringWidth (pillFont (height), getButtonText().toUpperCase());
+    const float iconW = icon.isEmpty() ? 0.0f : pillIconSize (height) * iconScale + buttonMetrics.pillIconGap;
+    return (int) std::ceil (textW + iconW) +
+           2 * std::max (buttonMetrics.pillMinPadding, height / 2 - buttonMetrics.pillPaddingTrim);
+}
+
+void TabButton::paintButton (juce::Graphics& g, bool over, bool)
+{
+    const bool on = getToggleState();
+    const auto r = getLocalBounds().toFloat().reduced (buttonMetrics.tabInset);
+    if (on || over)
+    {
+        g.setColour (juce::Colours::white.withAlpha (on ? 0.14f : 0.04f));
+        g.fillRoundedRectangle (r, r.getHeight() * 0.5f);
+    }
+    g.setFont (capsFont (buttonMetrics.tabText));
+    g.setColour (on ? BasePalette::text : over ? BasePalette::dim.brighter (0.3f) : BasePalette::dim);
+    g.drawText (getButtonText().toUpperCase(), getLocalBounds(), juce::Justification::centred, false);
 }
 
 DashboardLookAndFeel::DashboardLookAndFeel()
@@ -34,6 +53,7 @@ DashboardLookAndFeel::DashboardLookAndFeel()
 
 juce::Typeface::Ptr DashboardLookAndFeel::getTypefaceForFont (const juce::Font& f)
 {
+    // Fonts created without a typeface (text editors, tooltips, menus) use Inter too.
     if (f.getTypefaceName() == juce::Font::getDefaultSansSerifFontName())
         return typeface (f.isBold() ? Weight::SemiBold : Weight::Regular);
     return LookAndFeel_V4::getTypefaceForFont (f);
@@ -79,10 +99,11 @@ void DashboardLookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& 
         return;
     }
 
+    // Icon then text, centred together.
     const float h = (float) b.getHeight();
     const float iconS = std::round (pillIconSize (b.getHeight()) * pill->iconScale);
     const float textW = text.isEmpty() ? 0.0f : juce::GlyphArrangement::getStringWidth (f, text);
-    const float gap = text.isEmpty() ? 0.0f : pillIconGap;
+    const float gap = text.isEmpty() ? 0.0f : buttonMetrics.pillIconGap;
     const float x = std::round (((float) b.getWidth() - (iconS + gap + textW)) * 0.5f);
     drawIcon (g, pill->getIcon(), { x, std::round ((h - iconS) * 0.5f), iconS, iconS }, c);
     if (textW > 0)
@@ -93,12 +114,11 @@ void DashboardLookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& 
     }
 }
 
-static juce::Font toggleFont() { return capsFont (10.5f); }
-
 void DashboardLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleButton& b, bool, bool)
 {
+    // A small switch, then the label.
     auto r = b.getLocalBounds().toFloat();
-    auto sw = r.removeFromLeft (30.0f).withSizeKeepingCentre (28.0f, 16.0f);
+    const auto sw = r.removeFromLeft (30.0f).withSizeKeepingCentre (28.0f, 16.0f);
     const bool on = b.getToggleState();
     const float alphaMul = b.isEnabled() ? 1.0f : 0.35f;
     g.setColour ((on ? BasePalette::accentTo.withAlpha (0.85f) : juce::Colours::white.withAlpha (0.10f))
@@ -106,15 +126,23 @@ void DashboardLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleButt
     g.fillRoundedRectangle (sw, 8.0f);
     g.setColour ((on ? BasePalette::bgBottom : BasePalette::dim).withMultipliedAlpha (alphaMul));
     g.fillEllipse (on ? sw.getRight() - 14.0f : sw.getX() + 2.0f, sw.getY() + 2.0f, 12.0f, 12.0f);
+
     g.setColour ((on ? BasePalette::text : BasePalette::dim).withMultipliedAlpha (alphaMul));
-    const auto f = toggleFont();
+    const auto f = capsFont (buttonMetrics.toggleText);
     g.setFont (f);
-    g.drawText (b.getButtonText().toUpperCase(), r.withTrimmedLeft (6.0f), juce::Justification::centredLeft, false);
+    r = r.withTrimmedLeft (buttonMetrics.toggleGap);
+    // Right-aligned, the label is nudged by the letter spacing after its last letter so it ends flush.
+    if (buttonMetrics.toggleTextRight) r = r.translated (f.getHeight() * capsTracking, 0.0f);
+    g.drawText (b.getButtonText().toUpperCase(), r,
+                buttonMetrics.toggleTextRight ? juce::Justification::centredRight : juce::Justification::centredLeft,
+                false);
 }
 
 int DashboardLookAndFeel::toggleWidth (const juce::ToggleButton& b)
 {
-    return 40 +
-           (int) std::ceil (juce::GlyphArrangement::getStringWidth (toggleFont(), b.getButtonText().toUpperCase()));
+    const float textW =
+        juce::GlyphArrangement::getStringWidth (capsFont (buttonMetrics.toggleText), b.getButtonText().toUpperCase());
+    const float slack = buttonMetrics.toggleTextRight ? 0.0f : 4.0f; // keeps left-aligned text clear of the edge
+    return (int) (30.0f + buttonMetrics.toggleGap + slack) + (int) std::ceil (textW);
 }
 } // namespace justeq::ui

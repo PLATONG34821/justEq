@@ -52,8 +52,6 @@ namespace justeq
 {
 namespace
 {
-inline float silu (float x) noexcept { return x / (1.0f + std::exp (-std::clamp (x, -20.0f, 20.0f))); }
-
 std::string fmtHz (float hz)
 {
     char buf[32];
@@ -782,8 +780,8 @@ void AiEngine::refineOnAudio (AiPrediction& pred, float intensity, const float* 
             }
         }
         pred.afterErrDb = bestErr;
+        pred.testedOnAudio = true;
     }
-    pred.testedOnAudio = true;
 }
 
 std::array<BandParams, kMaxBands> AiEngine::applyIntensity (const AiPrediction& base, float intensity)

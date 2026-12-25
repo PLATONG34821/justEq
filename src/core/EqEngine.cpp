@@ -113,14 +113,20 @@ double svfSectionMagSq (double g, double k, double m0, double m1, double m2, dou
 void designMatchedSection (BandShape shape, double freqHz, double gainDb, double q, double rate, double& gOut,
                            double& kOut, double& m0, double& m1, double& m2) noexcept
 {
-    if (shape == BandShape::AllPass || shape == BandShape::TiltShelf)
+    if (shape == BandShape::AllPass || shape == BandShape::TiltShelf || shape == BandShape::Notch)
     {
         designSvfSection (shape, freqHz, gainDb, q, rate, gOut, kOut, m0, m1, m2);
         return;
     }
 
+    // Bell cuts, LowShelf cuts, and HighShelf boosts have poorly conditioned numerator polynomials near Nyquist.
+    // Design the exact minimum-phase reciprocal dual (opposite gain sign) and invert the resulting biquad.
+    const bool invertDual = ((shape == BandShape::Bell || shape == BandShape::LowShelf) && gainDb < 0.0) ||
+                            (shape == BandShape::HighShelf && gainDb > 0.0);
+    const double designGainDb = invertDual ? -gainDb : gainDb;
+
     double ga, ka, am0, am1, am2;
-    designSvfSection (shape, freqHz, gainDb, q, rate, ga, ka, am0, am1, am2, false);
+    designSvfSection (shape, freqHz, designGainDb, q, rate, ga, ka, am0, am1, am2, false);
     auto analogMagSq = [&] (double u) { // u = pi * f / fs, unwarped
         const double sn = u / ga;
         const double denR = 1.0 - sn * sn, denI = ka * sn;
@@ -153,21 +159,51 @@ void designMatchedSection (BandShape shape, double freqHz, double gainDb, double
     const double halfPi = 0.5 * std::numbers::pi;
     const double uc = std::min (std::numbers::pi * std::clamp (freqHz, 10.0, 0.48 * rate) / rate, 0.45 * std::numbers::pi);
     const double p1 = std::sin (uc) * std::sin (uc), p0 = 1.0 - p1, p2 = 4.0 * p0 * p1;
-    const double B0 = analogMagSq (0.0) * A0;
-    const double B1 = analogMagSq (halfPi) * A1;
-    const double B2 = (analogMagSq (uc) * (A0 * p0 + A1 * p1 + A2 * p2) - B0 * p0 - B1 * p1) / p2;
 
-    const double sB0 = std::sqrt (B0), sB1 = std::sqrt (B1);
-    const double W = 0.5 * (sB0 + sB1);
-    if (W * W + B2 < 0.0 && shape == BandShape::Notch)
+    double b0, b1, b2;
+    if (shape == BandShape::LowCut)
     {
-        designSvfSection (shape, freqHz, gainDb, q, rate, gOut, kOut, m0, m1, m2);
-        return;
+        // Vicanek (2016) §6: preserve the exact double zero at DC, B(z) = b * (1 - z^-1)^2, so high-Q
+        // Butterworth and resonant low cuts keep their full -12 dB/oct per section stopband rolloff.
+        // Taking the geometric mean of the cutoff- and Nyquist-matched gains keeps both the corner and
+        // passband close to the analog curve even for overdamped high-frequency low cuts.
+        const double bFc = std::sqrt (analogMagSq (uc) * (A0 * p0 + A1 * p1 + A2 * p2)) / std::max (1.0e-18, 4.0 * p1);
+        const double bNyq = std::sqrt (analogMagSq (halfPi) * A1) * 0.25;
+        const double b = std::sqrt (bFc * bNyq);
+        b0 = b;
+        b1 = -2.0 * b;
+        b2 = b;
     }
-    const double B2c = std::max (B2, -W * W);
-    const double b0 = 0.5 * (W + std::sqrt (std::max (0.0, W * W + B2c)));
-    const double b2 = W - b0;
-    const double b1 = 0.5 * (sB0 - sB1);
+    else
+    {
+        const double B0 = analogMagSq (0.0) * A0;
+        const double B1 = analogMagSq (halfPi) * A1;
+        const double B2 = (analogMagSq (uc) * (A0 * p0 + A1 * p1 + A2 * p2) - B0 * p0 - B1 * p1) / p2;
+
+        const double sB0 = std::sqrt (std::max (0.0, B0)), sB1 = std::sqrt (std::max (0.0, B1));
+        const double W = 0.5 * (sB0 + sB1);
+        const double B2c = std::max (B2, -W * W);
+        b0 = 0.5 * (W + std::sqrt (std::max (0.0, W * W + B2c)));
+        b2 = W - b0;
+        b1 = 0.5 * (sB0 - sB1);
+
+        if (invertDual)
+        {
+            if (!(b0 > 1.0e-12 && std::fabs (b2) < b0 && std::fabs (b1) < b0 + b2))
+            {
+                designSvfSection (shape, freqHz, gainDb, q, rate, gOut, kOut, m0, m1, m2);
+                return;
+            }
+            const double invB0 = 1.0 / b0;
+            const double na1 = b1 * invB0;
+            const double na2 = b2 * invB0;
+            b2 = a2 * invB0;
+            b1 = a1 * invB0;
+            b0 = invB0;
+            a1 = na1;
+            a2 = na2;
+        }
+    }
 
     // Biquad -> TPT SVF: a1 = 2(g^2 - 1)/a0, a2 = (1 - kg + g^2)/a0, a0 = 1 + kg + g^2
     const double g = std::sqrt (std::max (1.0e-18, (1.0 + a2 + a1) / (1.0 + a2 - a1)));
@@ -238,10 +274,8 @@ double onePoleMagSq (double fcHz, double fHz, double rate, bool highPass, bool a
         const double c = std::cos (2.0 * std::numbers::pi * std::clamp (fHz, 0.0, 0.5 * rate) / rate);
         return (b0 * b0 + b1 * b1 + 2.0 * b0 * b1 * c) / std::max (1.0e-30, 1.0 + p * p - 2.0 * p * c);
     }
-    const double g = analog ? std::clamp (fcHz, 10.0, 0.48 * rate)
-                            : std::tan (std::numbers::pi * std::clamp (fcHz, 10.0, 0.48 * rate) / rate);
-    const double w =
-        analog ? std::clamp (fHz, 0.0, 0.5 * rate) : std::tan (std::numbers::pi * std::clamp (fHz, 0.0, 0.495 * rate) / rate);
+    const double g = std::clamp (fcHz, 10.0, 0.48 * rate);
+    const double w = std::clamp (fHz, 0.0, 0.5 * rate);
     const double r = w / std::max (1.0e-12, g);
     const double r2 = r * r;
     return highPass ? (r2 / (1.0 + r2)) : (1.0 / (1.0 + r2));
@@ -484,11 +518,13 @@ void EqEngine::setParams (const EqParams& p, bool snap)
     if (target.character != lastCharacter)
     {
         setupCharacter (target.character);
+        firSatX1[0] = firSatX1[1] = 0.0;
         for (auto& b : bands)
             b.satX1[0] = b.satX1[1] = 0.0;
     }
 
     if (target.phaseMode == PhaseMode::LinearPhase && !firAvailable) target.phaseMode = PhaseMode::ZeroLatency;
+    if (firAvailable) fir.setActive (target.phaseMode == PhaseMode::LinearPhase);
 
     if (target.phaseMode != lastPhaseMode)
     {
@@ -826,6 +862,7 @@ BlockMeters EqEngine::process (float* left, float* right, std::size_t numSamples
         }
     }
     const bool lpCharacterActive = linearPhase && target.character != Character::Clean && lpHasGainBand && !lpHasCutBand;
+    if (!lpCharacterActive) firSatX1[0] = firSatX1[1] = 0.0;
 
     const double dynSmooth = std::exp (-1.0 / std::max (1.0, 0.0026 * eqRate));
     const double autoBaseAlpha = std::exp (-1.0 / std::max (1.0, 2.5 * eqRate));
@@ -1078,8 +1115,8 @@ BlockMeters EqEngine::process (float* left, float* right, std::size_t numSamples
                 sInR = sInL;
             else if (st == BandStereo::Right)
                 sInL = sInR;
-            finalL = soloL.process (sInL);
-            finalR = soloR.process (sInR);
+            finalL = (1.0 - sBypassMix) * alignedRawL + sBypassMix * soloL.process (sInL);
+            finalR = (1.0 - sBypassMix) * alignedRawR + sBypassMix * soloR.process (sInR);
         }
         else if (target.listen == ListenMode::Delta)
         {
@@ -1088,8 +1125,8 @@ BlockMeters EqEngine::process (float* left, float* right, std::size_t numSamples
         }
         else if (target.listen == ListenMode::Sidechain)
         {
-            finalL = scL;
-            finalR = scR;
+            finalL = (1.0 - sBypassMix) * alignedRawL + sBypassMix * scL;
+            finalR = (1.0 - sBypassMix) * alignedRawR + sBypassMix * scR;
         }
         else
         {

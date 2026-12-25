@@ -1242,6 +1242,93 @@ int main()
         const auto prof = AiEngine::profileFromBandDb (narrow);
         check (prof.valid && std::abs (prof.bandRelDb[16]) < 1.0f,
                "Narrowband profileFromBandDb stays valid for single strong band");
+
+        // Matched LowCut 24 & 48 dB/oct double-zero-at-DC stopband accuracy
+        {
+            EqParams lc24{};
+            lc24.phaseMode = PhaseMode::ZeroLatency;
+            lc24.bands[0] = { true, false, BandShape::LowCut, 2000.0f, 0.0f, 0.707f, 3, BandStereo::Stereo };
+            const double g24_1k = measureSineGainDb (lc24, 1000.0, 48000.0);
+            const double g24_500 = measureSineGainDb (lc24, 500.0, 48000.0);
+            const double g24_20 = measureSineGainDb (lc24, 20.0, 48000.0);
+            EqParams lc48 = lc24;
+            lc48.bands[0].slopeIdx = 5;
+            const double g48_1k = measureSineGainDb (lc48, 1000.0, 48000.0);
+            const double g48_500 = measureSineGainDb (lc48, 500.0, 48000.0);
+            const double g48_20 = measureSineGainDb (lc48, 20.0, 48000.0);
+            check (std::abs (g24_1k - (-24.10)) < 0.25 && std::abs (g24_500 - (-48.16)) < 0.25 && g24_20 < -140.0 &&
+                       std::abs (g48_1k - (-48.16)) < 0.35 && std::abs (g48_500 - (-96.33)) < 0.5 && g48_20 < -140.0,
+                   "Zero Latency LowCut 24/48 dB/oct @ 2 kHz stopband accurate (1 kHz: " + std::to_string (g24_1k) +
+                       " / " + std::to_string (g48_1k) + " dB; 500 Hz: " + std::to_string (g24_500) + " / " +
+                       std::to_string (g48_500) + " dB; 20 Hz: " + std::to_string (g24_20) + " / " +
+                       std::to_string (g48_20) + " dB)");
+        }
+
+        // Deep HF Bell cuts and resonant HF HighShelf boost (reciprocal minimum-phase dual)
+        {
+            EqParams bell12{};
+            bell12.phaseMode = PhaseMode::ZeroLatency;
+            bell12.bands[0] = { true, false, BandShape::Bell, 12000.0f, -24.0f, 2.0f, 1, BandStereo::Stereo };
+            const double m12 = measureSineGainDb (bell12, 12000.0, 48000.0);
+            const double p12 =
+                EqEngine::bandResponseDb (bell12.bands[0], 0.0f, 1.0f, false, 12000.0, 48000.0, PhaseMode::ZeroLatency);
+
+            EqParams bell20{};
+            bell20.phaseMode = PhaseMode::ZeroLatency;
+            bell20.bands[0] = { true, false, BandShape::Bell, 20000.0f, -24.0f, 8.0f, 1, BandStereo::Stereo };
+            const double m20 = measureSineGainDb (bell20, 20000.0, 48000.0);
+            const double p20 =
+                EqEngine::bandResponseDb (bell20.bands[0], 0.0f, 1.0f, false, 20000.0, 48000.0, PhaseMode::ZeroLatency);
+
+            EqParams hsRes{};
+            hsRes.phaseMode = PhaseMode::ZeroLatency;
+            hsRes.bands[0] = { true, false, BandShape::HighShelf, 18000.0f, 24.0f, 2.0f, 1, BandStereo::Stereo };
+            const double mHs = measureSineGainDb (hsRes, 22000.0, 48000.0);
+            const double pHs =
+                EqEngine::bandResponseDb (hsRes.bands[0], 0.0f, 1.0f, false, 22000.0, 48000.0, PhaseMode::ZeroLatency);
+
+            check (std::abs (m12 - (-24.0)) < 0.2 && std::abs (m12 - p12) < 0.2 && std::abs (m20 - (-24.0)) < 0.2 &&
+                       std::abs (m20 - p20) < 0.2 && std::abs (mHs - pHs) < 0.2,
+                   "Deep HF Bell cuts & resonant HighShelf match analog and response curve (12k: " +
+                       std::to_string (m12) + " dB, 20k: " + std::to_string (m20) + " dB, HS@22k: " +
+                       std::to_string (mHs) + " vs " + std::to_string (pHs) + " dB)");
+        }
+
+        // SpectralDynamics::setParams before prepare() is a safe no-op
+        {
+            SpectralDynamics sd;
+            EqParams sp{};
+            sp.tameDb = 6.0f;
+            sp.bands[0] = { true, false, BandShape::Bell, 2000.0f, 0.0f, 1.5f, 1, BandStereo::Stereo, -6.0f, -24.0f,
+                            true, false, true };
+            sd.setParams (sp); // must not crash before prepare()
+            sd.prepare (48000.0);
+            sd.setParams (sp);
+            double l = 0.25, r = 0.25;
+            sd.process (l, r, 0.0, 0.0, false);
+            check (std::isfinite (l) && std::isfinite (r),
+                   "SpectralDynamics::setParams before prepare() is safe and recovers cleanly");
+        }
+
+        // Global Bypass overrides Band Solo and outputs exact unity input
+        {
+            EqParams soloByp{};
+            soloByp.bypass = true;
+            soloByp.soloBand = 0;
+            soloByp.bands[0] = { true, false, BandShape::Bell, 4000.0f, 6.0f, 2.0f, 1, BandStereo::Stereo };
+            EqEngine eq;
+            eq.prepare (48000.0);
+            eq.setParams (soloByp, true);
+            std::vector<float> l (2048), r (2048), orig (2048);
+            for (std::size_t i = 0; i < l.size(); ++i)
+                orig[i] = l[i] = r[i] = 0.3f * (float) std::sin (2.0 * std::numbers::pi * 200.0 * (double) i / 48000.0);
+            eq.process (l.data(), r.data(), l.size());
+            float maxErr = 0.0f;
+            for (std::size_t i = 64; i < l.size(); ++i)
+                maxErr = std::max (maxErr, std::fabs (l[i] - orig[i]));
+            check (maxErr < 1.0e-6f,
+                   "Global Bypass overrides Band Solo cleanly (max err " + std::to_string (maxErr) + ")");
+        }
     }
 
     return finishChecks();

@@ -126,10 +126,25 @@ jobs:
           bin="build/justEq_artefacts/Release/VST3/justEq.vst3/Contents/x86_64-win/justEq.vst3"
           test -f "$bin"
           deps="$(dumpbin //dependents "$bin")"
-          if printf '%s\n' "$deps" | grep -iqE "msvcp140|vcruntime140"; then
+          if grep -iqE "msvcp140|vcruntime140" <<<"$deps"; then
             echo "::error::$bin still needs the Visual C++ runtime"; exit 1
           fi
           echo "justEq links the Visual C++ runtime in"
+
+      # A library built for a newer macOS than the README and the installer promise wouldn't load there.
+      - name: Check the oldest macOS supported (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          min=$(sed -n 's/^CMAKE_OSX_DEPLOYMENT_TARGET:.*=//p' build/CMakeCache.txt)
+          find build/justEq_artefacts/Release \( -path '*/MacOS/*' -o -name '*.dylib' \) -type f | while read -r bin; do
+            needs=$(vtool -show-build "$bin" | awk '$1 == "minos" { print $2 }')
+            if [ "$(printf '%s\n' "$min" "$needs" | sort -V | tail -1)" != "$min" ]; then
+              echo "::error::$bin needs macOS $needs, but justEq says $min"; exit 1
+            fi
+          done
+          echo "justEq runs on macOS $min and later"
 
       - name: DSP + AI self-test
         run: ./build/justeq_selftest
@@ -275,6 +290,7 @@ jobs:
           ver="${GITHUB_REF_NAME#v}"
           ver_xml=$(printf '%s' "$ver" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
           cmake_ver=$(sed -n 's/^project(justEq VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          min_macos=$(sed -n 's/^CMAKE_OSX_DEPLOYMENT_TARGET:.*=//p' build/CMakeCache.txt)
           out="$PWD/release"
           stage="$PWD/build/pkg-stage"
           rm -rf "$stage"
@@ -314,6 +330,7 @@ jobs:
               <title>justEq $ver_xml</title>
               <options customize="always" require-scripts="false" hostArchitectures="arm64"/>
               <domains enable_anywhere="false" enable_currentUserHome="true" enable_localSystem="true"/>
+              <volume-check><allowed-os-versions><os-version min="$min_macos"/></allowed-os-versions></volume-check>
               <choices-outline>
                   <line choice="vst3"/>
                   <line choice="au"/>
@@ -377,7 +394,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          (cd release && sha256sum *.zip *.pkg > SHA256SUMS && cat SHA256SUMS)
+          (cd release && sha256sum -- *.zip *.pkg > SHA256SUMS && cat SHA256SUMS)
           pre=(); case "$GITHUB_REF_NAME" in *-*) pre=(--prerelease) ;; esac
           gh release create "$GITHUB_REF_NAME" release/*.zip release/*.pkg release/SHA256SUMS --repo "$GITHUB_REPOSITORY" --draft "${pre[@]}" \
             --title "justEq ${GITHUB_REF_NAME#v}" --generate-notes

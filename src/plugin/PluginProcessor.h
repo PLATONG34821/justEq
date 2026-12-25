@@ -5,6 +5,7 @@
 #include "../core/EqEngine.h"
 #include "../io/InstanceShare.h"
 #include "../io/UpdateCheck.h"
+#include "MessageBridge.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
@@ -12,7 +13,6 @@
 #include <atomic>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -124,7 +124,7 @@ public:
     juce::String instanceName() const;
     void updateTrackProperties (const TrackProperties&) override;
 
-    /** Parametric Match Reference: fits 6-8 editable bands to match a reference file.
+    /** Parametric Match Reference: fits up to 7 editable bands to match a reference file.
         `matchReferenceAsync` runs decoding and fitting off the message thread. */
     juce::String matchReference (const juce::File& referenceAudio);
     void matchReferenceAsync (const juce::File& referenceAudio, std::function<void (juce::String)> onDone);
@@ -256,6 +256,7 @@ private:
     std::atomic<bool> snapDspRequested{ false };
     std::atomic<bool> scBusAvailable{ false };
     std::atomic<bool> scSignalActive{ false };
+    int scActiveHoldSamples = 0; // audio-thread hold (~350 ms) so transient sidechain hits don't flicker
     std::atomic<int> soloBandIndex{ -1 };
 
     // Lock-free SPSC audio FIFO -> analyzer/AI thread (Main + optional Ext SC)
@@ -327,35 +328,7 @@ private:
     juce::String currentPresetName{ "Init" };
     std::atomic<int> suppressIntensityCallback{ 0 };
     juce::SharedResourcePointer<justeq::UpdateCheck> updates;
-
-    struct CallbackGuard
-    {
-        std::mutex mutex;
-        bool alive = true;
-    };
-    struct DispatchTimer final : private juce::Timer
-    {
-        DispatchTimer (std::shared_ptr<CallbackGuard> g, std::function<void()> onTick)
-            : guard (std::move (g)), tick (std::move (onTick))
-        {
-            startTimer (15);
-        }
-        ~DispatchTimer() override { stopTimer(); }
-        void timerCallback() override
-        {
-            const std::lock_guard<std::mutex> lock (guard->mutex);
-            if (!guard->alive)
-            {
-                stopTimer();
-                return;
-            }
-            tick();
-        }
-        std::shared_ptr<CallbackGuard> guard;
-        std::function<void()> tick;
-    };
-    std::shared_ptr<CallbackGuard> callbackGuard = std::make_shared<CallbackGuard>();
-    std::unique_ptr<DispatchTimer> dispatchTimer;
+    justeq::MessageBridge messageBridge;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (justEqProcessor)
 };

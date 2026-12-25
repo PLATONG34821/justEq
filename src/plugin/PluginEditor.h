@@ -3,8 +3,8 @@
 #include "PluginProcessor.h"
 #include "ui/EqCanvas.h"
 #include "ui/MixView.h"
+#include "ui/ParameterWidgets.h"
 #include "ui/Theme.h"
-#include "ui/Widgets.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
@@ -60,7 +60,7 @@ private:
     int selectedBand = -1;
     int boundBand = -1;
 
-    juce::Rectangle<int> topRow, wordmarkArea, readoutArea, tabsBox, cardArea, aiStatusArea, outputInfoArea;
+    juce::Rectangle<int> wordmarkArea, readoutArea, tabsBox, cardArea, aiStatusArea, outputInfoArea;
     int cardDividerY = 0;
 
     // Top bar
@@ -116,6 +116,8 @@ private:
     std::unique_ptr<justeq::ui::Knob> kInputGain, kOutputGain, kGainScale, kTame;
 
     justEqProcessor::Telemetry lastTel{};
+    juce::String lastCheckedUpdateVersion;
+    bool cachedUpdateDismissed = false;
     juce::TooltipWindow tooltips{ this, 650 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (justEqEditor)

@@ -17,6 +17,6 @@ function(justeq_add_reference_solver)
         URL_HASH SHA256=12efacfadbfdc1bbfa203c236e96f4d3c210bed96994288b3ff0c8e7c6f350d4
         EXCLUDE_FROM_ALL SYSTEM)
     FetchContent_MakeAvailable(ceres)
-    set(JUSTEQ_CERES_LICENSE "${ceres_SOURCE_DIR}/LICENSE" PARENT_SCOPE)
+    justeq_license("${ceres_SOURCE_DIR}/LICENSE" Ceres-LICENSE.txt)
 endfunction()
 justeq_add_reference_solver()

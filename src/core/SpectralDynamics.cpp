@@ -38,8 +38,7 @@ void SpectralDynamics::prepare (double sampleRate)
     specR.assign ((std::size_t) fftSize, {});
     for (auto* v : { &magDb, &env })
         v->assign ((std::size_t) (bins * kDetLanes), -120.0);
-    for (auto* v : { &scMagDb, &scEnv })
-        v->assign ((std::size_t) bins, -120.0);
+    scMagDb.assign ((std::size_t) bins, -120.0);
     gainDb.assign ((std::size_t) (bins * kGainLanes), 0.0); // smoothed per-bin gain: L, R, Mid, Side
     power.assign ((std::size_t) (bins * kDetLanes), 0.0);
     targetDb.assign ((std::size_t) (bins * kGainLanes), 0.0);
@@ -92,6 +91,7 @@ void SpectralDynamics::reset()
 
 void SpectralDynamics::setParams (const EqParams& p)
 {
+    if (fftSize <= 0) return;
     anyExtSc = false;
     const double binHz = sr / (double) fftSize;
     // Whole-track Tame: resonance suppression across the range, fading out below 60 Hz and above 16 kHz

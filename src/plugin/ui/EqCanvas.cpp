@@ -19,24 +19,6 @@ juce::String fmtHz (float v)
 }
 
 juce::String fmtSignedDb (float v) { return (v > 0.05f ? "+" : "") + juce::String (v, 1) + " dB"; }
-
-const char* shortStereoTag (justeq::BandStereo s)
-{
-    switch (s)
-    {
-    case justeq::BandStereo::Left:
-        return "L";
-    case justeq::BandStereo::Right:
-        return "R";
-    case justeq::BandStereo::Mid:
-        return "M";
-    case justeq::BandStereo::Side:
-        return "S";
-    case justeq::BandStereo::Stereo:
-        break;
-    }
-    return "";
-}
 } // namespace
 
 EqCanvas::EqCanvas() { setRepaintsOnMouseActivity (true); }
@@ -205,13 +187,8 @@ int EqCanvas::hitNode (juce::Point<float> pos) const
 
 void EqCanvas::paint (juce::Graphics& g)
 {
-    const auto outer = getLocalBounds().toFloat();
-    g.setColour (Palette::panelFill);
-    g.fillRoundedRectangle (outer, 12.0f);
-    g.setColour (Palette::panelBorder);
-    g.drawRoundedRectangle (outer.reduced (0.5f), 12.0f, 1.0f);
-
-    const auto headerArea = outer.reduced (14.0f, 6.0f).withHeight (16.0f);
+    paintPanel (g, getLocalBounds());
+    const auto headerArea = getLocalBounds().toFloat().reduced (14.0f, 6.0f).withHeight (16.0f);
     const auto plot = plotArea();
     const double sr = std::max (8000.0, tel.sampleRate);
     const float binHz = (float) (sr / (double) kFftSize);
@@ -497,13 +474,13 @@ void EqCanvas::paint (juce::Graphics& g)
             for (int i = cols; i >= 0; --i)
                 dynRibbon.lineTo (colX[(std::size_t) i], liveCurveY[(std::size_t) i]);
             dynRibbon.closeSubPath();
-            g.setColour (Palette::dynGlow.withAlpha (0.19f));
+            g.setColour (Palette::live.withAlpha (0.19f));
             g.fillPath (dynRibbon);
 
             g.setColour (Palette::accentTo.withAlpha (0.45f));
             g.strokePath (staticCurve,
                           juce::PathStrokeType (1.35f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-            g.setColour (Palette::dynGlow);
+            g.setColour (Palette::live);
             g.strokePath (dynCurve,
                           juce::PathStrokeType (2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         }
@@ -548,7 +525,7 @@ void EqCanvas::paint (juce::Graphics& g)
 
             if (std::fabs (tel.bandDynDb[(std::size_t) i]) > 0.06f && !bypassed && !b.bypass)
             {
-                g.setColour (Palette::dynGlow);
+                g.setColour (Palette::live);
                 g.drawLine (pt.x, pt.y, pt.x, liveY, 2.4f);
                 g.fillEllipse (pt.x - 3.2f, liveY - 3.2f, 6.4f, 6.4f);
             }
@@ -584,30 +561,28 @@ void EqCanvas::paint (juce::Graphics& g)
         g.drawText (juce::String (i + 1), juce::Rectangle<float> (pt.x - r, pt.y - r, r * 2.0f, r * 2.0f),
                     juce::Justification::centred, false);
 
-        const char* stTag = shortStereoTag (b.stereo);
-        if (stTag[0] != '\0')
+        if (b.stereo != justeq::BandStereo::Stereo)
         {
             g.setFont (capsFont (8.2f));
             g.setColour (col.withAlpha (0.9f * alpha));
             const float tagY = pt.y - plot.getY() < 22.0f ? pt.y + r + 2.0f : pt.y - r - 12.0f;
-            g.drawText (stTag, juce::Rectangle<float> (pt.x - 10.0f, tagY, 20.0f, 10.0f), juce::Justification::centred,
-                        false);
+            g.drawText (justeq::stereoShort (b.stereo), juce::Rectangle<float> (pt.x - 10.0f, tagY, 20.0f, 10.0f),
+                        juce::Justification::centred, false);
         }
     }
 
     // 5. Top Canvas Readout Strip (selected/hovered band details OR interaction hint)
     const int shown = dragBand >= 0 ? dragBand : (hoverBand >= 0 ? hoverBand : selectedBand);
-    const auto sep = juce::String::fromUTF8 ("  \xc2\xb7  ");
+    const auto& sep = dot();
     if (shown >= 0 && shown < justeq::kMaxBands && tel.params.bands[(std::size_t) shown].active)
     {
         const auto& b = tel.params.bands[(std::size_t) shown];
-        static const char* slopes[6]{ "6 dB/oct", "12 dB/oct", "18 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct" };
         juce::String info = "BAND " + juce::String (shown + 1) + sep +
                             juce::String (justeq::shapeName (b.shape)).toUpperCase() + sep + fmtHz (b.freqHz);
         if (justeq::shapeUsesGain (b.shape))
             info += sep + fmtSignedDb (b.gainDb);
         else if (b.shape == justeq::BandShape::LowCut || b.shape == justeq::BandShape::HighCut)
-            info += sep + slopes[b.slopeIdx];
+            info += sep + juce::String (justeq::slopeDbPerOct (b.slopeIdx)) + " dB/oct";
         info += sep + "Q " + juce::String (b.q, 2);
         if (justeq::shapeUsesGain (b.shape) && std::fabs (b.dynRangeDb) > 0.05f)
             info += sep + "DYN " + fmtSignedDb (b.dynRangeDb) + (b.dynExtSc ? " (EXT SC)" : "");
@@ -623,8 +598,7 @@ void EqCanvas::paint (juce::Graphics& g)
     {
         g.setFont (font (Weight::Regular, 11.0f));
         g.setColour (Palette::faint);
-        g.drawText (juce::String::fromUTF8 ("Double-click to add band  \xc2\xb7  drag Freq / Gain  \xc2\xb7  Alt+drag "
-                                            "Dyn  \xc2\xb7  wheel Q / Slope"),
+        g.drawText ("Double-click to add band" + sep + "drag Freq / Gain" + sep + "Alt+drag Dyn" + sep + "wheel Q / Slope",
                     headerArea.withTrimmedRight (150.0f), juce::Justification::centredLeft, true);
     }
 
@@ -686,7 +660,8 @@ void EqCanvas::paint (juce::Graphics& g)
         auto textR = pill.reduced (16.0f, 8.0f);
         const juce::String title = tel.waitingForAudio
                                        ? "PLAY AUDIO TO LEARN"
-                                       : (tel.sidechainActive ? "LISTENING FOR COLLISIONS" : "LISTENING TO TRACK");
+                                       : ((tel.sidechainActive || tel.peerActive) ? "LISTENING FOR COLLISIONS"
+                                                                                  : "LISTENING TO TRACK");
         const juce::String sub = tel.waitingForAudio
                                      ? juce::String::fromUTF8 ("Paused \xe2\x80\x94 waiting for audio above -58 dBFS")
                                      : (juce::String (heardSec, 1) + " / 15.0 s" +
@@ -803,7 +778,9 @@ void EqCanvas::mouseDrag (const juce::MouseEvent& e)
     if (dragMode == DragMode::DynRange)
     {
         if (!allowGainEdit) return;
-        const float deltaDb = stepDy / std::max (1.0f, p.getHeight() * 0.5f) * displaySpanDb() / scale * inv;
+        const bool spectral = tel.params.bands[(std::size_t) dragBand].dynSpectral;
+        const float sign = spectral ? 1.0f : inv;
+        const float deltaDb = stepDy / std::max (1.0f, p.getHeight() * 0.5f) * displaySpanDb() / scale * sign;
         dragCurrDyn = juce::jlimit (-24.0f, 24.0f, dragCurrDyn + deltaDb);
         onEditBand (dragBand, "dyn_range", dragCurrDyn, 1);
         return;
@@ -860,11 +837,14 @@ void EqCanvas::mouseDoubleClick (const juce::MouseEvent& e)
     if (!plotArea().contains (e.position) || !onAddBand) return;
 
     const float hz = hzFromX (e.position.x);
-    const float db = juce::jlimit (-18.0f, 18.0f, dbFromY (e.position.y));
+    const float rawDb = dbFromY (e.position.y);
+    const float scale = std::max (0.01f, tel.params.gainScale);
+    const float inv = tel.params.invert ? -1.0f : 1.0f;
+    const float db = tel.params.gainScale >= 0.01f ? juce::jlimit (-18.0f, 18.0f, rawDb / scale * inv) : 0.0f;
     justeq::BandShape shape = justeq::BandShape::Bell;
-    if (hz < 45.0f && std::fabs (db) < 3.5f)
+    if (hz < 45.0f && std::fabs (rawDb) < 3.5f)
         shape = justeq::BandShape::LowCut;
-    else if (hz > 15500.0f && std::fabs (db) < 3.5f)
+    else if (hz > 15500.0f && std::fabs (rawDb) < 3.5f)
         shape = justeq::BandShape::HighCut;
     else if (hz < 95.0f)
         shape = justeq::BandShape::LowShelf;
@@ -897,24 +877,27 @@ void EqCanvas::mouseExit (const juce::MouseEvent&)
 
 void EqCanvas::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
 {
-    if (std::fabs (wheel.deltaY) < 1.0e-4f || !onEditBand) return;
+    if (!onEditBand) return;
     int idx = hitNode (e.position);
     if (idx < 0) idx = selectedBand;
     if (idx < 0 || idx >= justeq::kMaxBands || !tel.params.bands[(std::size_t) idx].active) return;
 
     const auto& b = tel.params.bands[(std::size_t) idx];
-    const bool up = wheel.deltaY > 0.0f;
     if ((b.shape == justeq::BandShape::LowCut || b.shape == justeq::BandShape::HighCut) && !e.mods.isShiftDown())
     {
-        const float nextSlope = (float) juce::jlimit (0, 5, b.slopeIdx + (up ? 1 : -1));
+        const int steps = slopeWheel.add (wheel);
+        if (steps == 0) return;
+        const float nextSlope = (float) juce::jlimit (0, 5, b.slopeIdx + steps);
         onEditBand (idx, "slope", nextSlope, 0);
         onEditBand (idx, "slope", nextSlope, 1);
         onEditBand (idx, "slope", nextSlope, 2);
     }
     else
     {
+        const float notches = wheelNotches (wheel);
+        if (juce::exactlyEqual (notches, 0.0f)) return;
         const float factor = e.mods.isShiftDown() ? 1.04f : 1.14f;
-        const float nextQ = juce::jlimit (0.1f, 18.0f, b.q * (up ? factor : 1.0f / factor));
+        const float nextQ = juce::jlimit (0.1f, 18.0f, b.q * std::pow (factor, notches));
         onEditBand (idx, "q", nextQ, 0);
         onEditBand (idx, "q", nextQ, 1);
         onEditBand (idx, "q", nextQ, 2);

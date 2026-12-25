@@ -148,9 +148,11 @@ InstanceShare::InstanceShare (juce::File file)
         return;
     }
 
-    juce::Random rng;
+    auto& rng = juce::Random::getSystemRandom();
+    const auto mix = static_cast<std::uint64_t> (reinterpret_cast<std::uintptr_t> (this)) ^
+                     (static_cast<std::uint64_t> (juce::Time::getHighResolutionTicks()) << 13);
     while (selfId == 0)
-        selfId = (std::uint32_t) rng.nextInt64();
+        selfId = static_cast<std::uint32_t> (static_cast<std::uint64_t> (rng.nextInt64()) ^ mix);
 }
 
 InstanceShare::~InstanceShare()
@@ -163,10 +165,12 @@ InstanceShare::~InstanceShare()
         auto seqVal = seq.load (std::memory_order_acquire);
         if ((seqVal & 1u) == 0u && seq.compare_exchange_strong (seqVal, seqVal + 1u))
         {
+            const std::uint32_t lockedSeq = seqVal + 1u;
             auto expected = selfId;
             if (std::atomic_ref<std::uint32_t> (slot.id).compare_exchange_strong (expected, 0u))
                 storeRelaxed (slot.heartbeatMs, (std::int64_t) 0);
-            seq.store (seqVal + 2u, std::memory_order_release);
+            auto curSeq = lockedSeq;
+            (void) seq.compare_exchange_strong (curSeq, lockedSeq + 1u, std::memory_order_release);
         }
     }
 }
@@ -217,10 +221,12 @@ int InstanceShare::claimAndPublish (const juce::String& name, const std::array<f
         {
             storeRelaxed (slot.id, selfId);
             writeSlotPayload (slot, name, bandDb, active, nowMs);
-            seq.store (lockedSeq + 1u, std::memory_order_release);
-            return i;
+            auto curSeq = lockedSeq;
+            if (seq.compare_exchange_strong (curSeq, lockedSeq + 1u, std::memory_order_release)) return i;
+            continue; // another process recovered this slot while we were preempted
         }
-        seq.store (lockedSeq + 1u, std::memory_order_release);
+        auto curSeq = lockedSeq;
+        (void) seq.compare_exchange_strong (curSeq, lockedSeq + 1u, std::memory_order_release);
     }
     return -1;
 }
@@ -243,10 +249,14 @@ void InstanceShare::publish (const juce::String& name, const std::array<float, k
             if (loadRelaxed (slot.id) == selfId)
             {
                 writeSlotPayload (slot, name, bandDb, active, nowMs);
-                seq.store (lockedSeq + 1u, std::memory_order_release);
-                return;
+                auto curSeq = lockedSeq;
+                if (seq.compare_exchange_strong (curSeq, lockedSeq + 1u, std::memory_order_release)) return;
             }
-            seq.store (lockedSeq + 1u, std::memory_order_release);
+            else
+            {
+                auto curSeq = lockedSeq;
+                (void) seq.compare_exchange_strong (curSeq, lockedSeq + 1u, std::memory_order_release);
+            }
         }
         s = -1;
     }

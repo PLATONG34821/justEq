@@ -1,13 +1,13 @@
 #include "Theme.h"
 
-#include <BinaryData.h>
-
-#include <algorithm>
-#include <cmath>
+#include "ParameterWidgets.h"
 
 namespace justeq::ui
 {
-juce::Colour Palette::forProfile (SourceProfile p) { return juce::Colour (profileColour (p)); }
+const ButtonMetrics buttonMetrics;
+const KnobMetrics knobMetrics{
+    .valueText = 13.5f, .labelHeight = 15, .valueHeight = 20, .ringTop = 18.0f, .discInset = 8.0f
+};
 
 juce::Colour Palette::forBand (int index)
 {
@@ -52,5 +52,4 @@ const juce::Path& headphones()
     return p;
 }
 } // namespace icons
-
 } // namespace justeq::ui

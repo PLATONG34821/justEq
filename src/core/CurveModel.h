@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Analyzer.h"
+#include "DenseLayer.h"
 
 #include <algorithm>
 #include <array>
@@ -51,7 +52,7 @@ inline int groupForClass (int cls) noexcept
     return cls <= 2 ? cls : 3;
 }
 
-inline float silu (float z) noexcept { return z / (1.0f + std::exp (-std::clamp (z, -20.0f, 20.0f))); }
+inline float silu (float z) noexcept { return justeq::silu (z); }
 
 /** Level-free model input from absolute band energies (dBFS) and optional group (0..9, -1 = none). */
 inline std::array<float, kIn> inputs (const std::array<float, kThirdOctBands>& absDb, int group = -1)

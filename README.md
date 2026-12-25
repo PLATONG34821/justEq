@@ -10,7 +10,7 @@ Part of the **just** family alongside [justComp](https://github.com/PLATONG34821
 
 - **Smart Learn:** listens to 15 seconds of audio (pauses ignored; **Finish** early after 3 seconds), classifies 9 source profiles (**Vocals, Drums, Bass, Full Mix, Guitar, Keys, Synth, Strings, Horns**), cuts narrow resonances, shapes tonal balance with a trained curve model, verifies on your audio, and explains its choices in one sentence.
 - **Smart Unmask:** route a competing track to the sidechain or select another justEq track under **Unmask vs** (no bus routing needed—instances share live spectra via `InstanceShare`), then press **Learn** to carve colliding frequencies dynamically.
-- **Match Reference:** load a reference file (`WAV`, `AIFF`, `FLAC`, `MP3`, or `Ogg`) after **Learn** to fit 6–8 editable zero-latency parametric bands toward its tonal curve.
+- **Match Reference:** load a reference file (`WAV`, `AIFF`, `FLAC`, `MP3`, or `Ogg`) after **Learn** to fit up to 7 editable zero-latency parametric bands toward its tonal curve.
 - **12-band 64-bit TPT SVF engine:** Bell, Low/High Shelf, Low/High Cut (6–48 dB/oct Butterworth), Notch, Band Pass, Tilt Shelf, and All Pass shapes with per-band Stereo, Left, Right, Mid, or Side placement and upward/downward Dynamic EQ.
 - **Three phase modes:** **Zero Latency** (0 samples, magnitude-matched to Nyquist), **Natural Phase** (2× linear-phase oversampling, 23 samples), and **Linear Phase** (Low / Medium / High resolution, ~96 to ~352 ms at 48 kHz).
 - **Spectral dynamics & Tame:** switch any band to **Spectral** to duck only narrow peaks (or sidechain clashes), or turn up **Tame** (up to 12 dB) for automatic whole-track resonance control.
