@@ -2,8 +2,10 @@
 #pragma once
 #include "Check.h"
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <clocale>
 #include <cmath>
 #include <limits>
+#include <string>
 
 template <typename Processor>
 void checkStateSanitation (Processor& proc, const juce::String& id)
@@ -39,8 +41,8 @@ void checkStateSanitation (Processor& proc, const juce::String& id)
     reloadTree (tree);
     bool ok = validParam();
 
-    // 2. Non-numeric / NaN / Inf strings
-    for (const char* badVal : { "NaN", "Inf", "abc", "" })
+    // 2. Non-numeric / NaN / Inf / malformed strings
+    for (const char* badVal : { "NaN", "Inf", "abc", "", "-", ".", "0.5abc" })
     {
         auto badTree = juce::ValueTree::fromXml (*xml);
         badTree.getChildWithProperty ("id", id).setProperty ("value", badVal, nullptr);
@@ -68,6 +70,36 @@ void checkStateSanitation (Processor& proc, const juce::String& id)
             if (missingTree.getChild (i).getProperty ("id").toString() == id) missingTree.removeChild (i, nullptr);
         reloadTree (missingTree);
         ok = ok && validParam() && std::abs (param->getValue() - param->getDefaultValue()) <= 1.0e-5f;
+    }
+
+    // 5. Dot-decimal saved values still parse under comma-decimal LC_NUMERIC host locales.
+    if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (param))
+    {
+        struct LocaleGuard
+        {
+            std::string saved;
+            explicit LocaleGuard()
+            {
+                if (const char* cur = std::setlocale (LC_NUMERIC, nullptr)) saved = cur;
+            }
+            ~LocaleGuard()
+            {
+                if (!saved.empty()) std::setlocale (LC_NUMERIC, saved.c_str());
+            }
+        } guard;
+
+        const bool switched =
+            std::setlocale (LC_NUMERIC, "de_DE.UTF-8") != nullptr || std::setlocale (LC_NUMERIC, "fr_FR.UTF-8") != nullptr;
+        if (switched)
+        {
+            const float targetNorm = std::abs (rp->getDefaultValue() - 0.37f) > 0.1f ? 0.37f : 0.63f;
+            const float plain = rp->getNormalisableRange().snapToLegalValue (rp->convertFrom0to1 (targetNorm));
+            const float expectedNorm = rp->convertTo0to1 (plain);
+            auto locTree = juce::ValueTree::fromXml (*xml);
+            locTree.getChildWithProperty ("id", id).setProperty ("value", juce::String (plain, 4), nullptr);
+            reloadTree (locTree);
+            ok = ok && validParam() && std::abs (param->getValue() - expectedNorm) <= 1.0e-3f;
+        }
     }
 
     check (ok, "State restore clamps, rejects NaN/duplicate/non-numeric, and defaults missing parameters");

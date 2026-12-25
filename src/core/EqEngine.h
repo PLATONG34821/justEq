@@ -1,5 +1,7 @@
 #pragma once
 
+#include <juce_dsp/juce_dsp.h>
+
 #include "LinearPhase.h"
 #include "Oversampler.h"
 #include "SpectralDynamics.h"
@@ -213,6 +215,7 @@ public:
         instead of waiting for the background designer and crossfade. Not real-time safe. */
     void finishLinearPhaseDesign();
     bool isLinearPhaseSettled() const { return !firAvailable || (fir.isSettled() && !firDirty); }
+    void wakeLinearPhase() noexcept { if (firAvailable) fir.wake(); }
 
     /** Process stereo (or mono when right == nullptr) audio in-place, with optional external sidechain. */
     BlockMeters process (float* left, float* right, std::size_t numSamples, const float* extScLeft = nullptr,
@@ -362,8 +365,7 @@ private:
 
     // Natural Phase 2x linear-phase oversampler (main L/R + optional ext SC L/R)
     HalfbandStage2x osMainL, osMainR, osScL, osScR;
-    std::array<double, 32> natScDelayL{}, natScDelayR{};
-    int natScWrite = 0;
+    juce::dsp::DelayLine<double, juce::dsp::DelayLineInterpolationTypes::None> natScDelay;
     PhaseMode lastPhaseMode = PhaseMode::ZeroLatency;
 
     // Linear Phase: static curve FIR + delay lines that line the dynamic stage's sidechain and the
@@ -380,9 +382,7 @@ private:
     bool spectralWasUsed = false;
 
     // Delay alignment ring for unity bypass and Delta nulling in Natural / Linear Phase modes
-    std::vector<double> dryDelayL, dryDelayR;
-    int dryDelayMask = 63;
-    int dryDelayWrite = 0;
+    juce::dsp::DelayLine<double, juce::dsp::DelayLineInterpolationTypes::None> dryDelay;
 
     // Closed-loop BS.1770-4 Auto-Gain
     BiquadD kwInShelfL, kwInShelfR, kwInHpL, kwInHpR;

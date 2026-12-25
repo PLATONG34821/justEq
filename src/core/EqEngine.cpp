@@ -10,19 +10,15 @@ namespace justeq
 {
 namespace
 {
-inline double clampd (double v, double lo, double hi) noexcept { return v < lo ? lo : (v > hi ? hi : v); }
-inline double dbToLin (double db) noexcept { return std::pow (10.0, db * 0.05); }
-inline float linToDb (double lin) noexcept { return (float) (20.0 * std::log10 (std::max (lin, 1.0e-6))); }
-
 // Design a single 2nd-order Cytomic TPT SVF section. With prewarp = false, g is the unwarped analog
 // corner (pi * fc / fs), i.e. the analog prototype that designMatchedSection() matches.
 void designSvfSection (BandShape shape, double freqHz, double gainDb, double q, double rate, double& gOut, double& kOut,
                        double& m0, double& m1, double& m2, bool prewarp = true) noexcept
 {
-    const double fc = clampd (freqHz, 10.0, 0.48 * rate);
+    const double fc = std::clamp (freqHz, 10.0, 0.48 * rate);
     const double g0 = prewarp ? std::tan (std::numbers::pi * fc / rate) : std::numbers::pi * fc / rate;
-    const double k0 = 1.0 / clampd (q, 0.05, 30.0);
-    const double A = std::pow (10.0, clampd (gainDb, -36.0, 36.0) / 40.0);
+    const double k0 = 1.0 / std::clamp (q, 0.05, 30.0);
+    const double A = std::pow (10.0, std::clamp (gainDb, -36.0, 36.0) / 40.0);
 
     switch (shape)
     {
@@ -97,8 +93,8 @@ double svfSectionMagSq (double g, double k, double m0, double m1, double m2, dou
                         bool analog = false) noexcept
 {
     // analog = true: the unwarped analog prototype (g from designSvfSection (..., prewarp = false))
-    const double w = analog ? std::numbers::pi * clampd (fHz, 0.0, 0.5 * rate) / rate
-                            : std::tan (std::numbers::pi * clampd (fHz, 0.0, 0.495 * rate) / rate);
+    const double w = analog ? std::numbers::pi * std::clamp (fHz, 0.0, 0.5 * rate) / rate
+                            : std::tan (std::numbers::pi * std::clamp (fHz, 0.0, 0.495 * rate) / rate);
     const double s = w / std::max (1.0e-12, g); // normalized analog frequency s/wc
     // H(j*s) = (m0*(1 - s^2 + j*k*s) + m1*(j*s) + m2) / ((1 - s^2) + j*k*s)
     const double denR = 1.0 - s * s;
@@ -117,14 +113,20 @@ double svfSectionMagSq (double g, double k, double m0, double m1, double m2, dou
 void designMatchedSection (BandShape shape, double freqHz, double gainDb, double q, double rate, double& gOut,
                            double& kOut, double& m0, double& m1, double& m2) noexcept
 {
-    if (shape == BandShape::AllPass || shape == BandShape::TiltShelf)
+    if (shape == BandShape::AllPass || shape == BandShape::TiltShelf || shape == BandShape::Notch)
     {
         designSvfSection (shape, freqHz, gainDb, q, rate, gOut, kOut, m0, m1, m2);
         return;
     }
 
+    // Bell cuts, LowShelf cuts, and HighShelf boosts have poorly conditioned numerator polynomials near Nyquist.
+    // Design the exact minimum-phase reciprocal dual (opposite gain sign) and invert the resulting biquad.
+    const bool invertDual = ((shape == BandShape::Bell || shape == BandShape::LowShelf) && gainDb < 0.0) ||
+                            (shape == BandShape::HighShelf && gainDb > 0.0);
+    const double designGainDb = invertDual ? -gainDb : gainDb;
+
     double ga, ka, am0, am1, am2;
-    designSvfSection (shape, freqHz, gainDb, q, rate, ga, ka, am0, am1, am2, false);
+    designSvfSection (shape, freqHz, designGainDb, q, rate, ga, ka, am0, am1, am2, false);
     auto analogMagSq = [&] (double u) { // u = pi * f / fs, unwarped
         const double sn = u / ga;
         const double denR = 1.0 - sn * sn, denI = ka * sn;
@@ -155,23 +157,53 @@ void designMatchedSection (BandShape shape, double freqHz, double gainDb, double
     const double A1 = (1.0 - a1 + a2) * (1.0 - a1 + a2);
     const double A2 = -4.0 * a2;
     const double halfPi = 0.5 * std::numbers::pi;
-    const double uc = std::min (std::numbers::pi * clampd (freqHz, 10.0, 0.48 * rate) / rate, 0.45 * std::numbers::pi);
+    const double uc = std::min (std::numbers::pi * std::clamp (freqHz, 10.0, 0.48 * rate) / rate, 0.45 * std::numbers::pi);
     const double p1 = std::sin (uc) * std::sin (uc), p0 = 1.0 - p1, p2 = 4.0 * p0 * p1;
-    const double B0 = analogMagSq (0.0) * A0;
-    const double B1 = analogMagSq (halfPi) * A1;
-    const double B2 = (analogMagSq (uc) * (A0 * p0 + A1 * p1 + A2 * p2) - B0 * p0 - B1 * p1) / p2;
 
-    const double sB0 = std::sqrt (B0), sB1 = std::sqrt (B1);
-    const double W = 0.5 * (sB0 + sB1);
-    if (W * W + B2 < 0.0 && shape == BandShape::Notch)
+    double b0, b1, b2;
+    if (shape == BandShape::LowCut)
     {
-        designSvfSection (shape, freqHz, gainDb, q, rate, gOut, kOut, m0, m1, m2);
-        return;
+        // Vicanek (2016) §6: preserve the exact double zero at DC, B(z) = b * (1 - z^-1)^2, so high-Q
+        // Butterworth and resonant low cuts keep their full -12 dB/oct per section stopband rolloff.
+        // Taking the geometric mean of the cutoff- and Nyquist-matched gains keeps both the corner and
+        // passband close to the analog curve even for overdamped high-frequency low cuts.
+        const double bFc = std::sqrt (analogMagSq (uc) * (A0 * p0 + A1 * p1 + A2 * p2)) / std::max (1.0e-18, 4.0 * p1);
+        const double bNyq = std::sqrt (analogMagSq (halfPi) * A1) * 0.25;
+        const double b = std::sqrt (bFc * bNyq);
+        b0 = b;
+        b1 = -2.0 * b;
+        b2 = b;
     }
-    const double B2c = std::max (B2, -W * W);
-    const double b0 = 0.5 * (W + std::sqrt (std::max (0.0, W * W + B2c)));
-    const double b2 = W - b0;
-    const double b1 = 0.5 * (sB0 - sB1);
+    else
+    {
+        const double B0 = analogMagSq (0.0) * A0;
+        const double B1 = analogMagSq (halfPi) * A1;
+        const double B2 = (analogMagSq (uc) * (A0 * p0 + A1 * p1 + A2 * p2) - B0 * p0 - B1 * p1) / p2;
+
+        const double sB0 = std::sqrt (std::max (0.0, B0)), sB1 = std::sqrt (std::max (0.0, B1));
+        const double W = 0.5 * (sB0 + sB1);
+        const double B2c = std::max (B2, -W * W);
+        b0 = 0.5 * (W + std::sqrt (std::max (0.0, W * W + B2c)));
+        b2 = W - b0;
+        b1 = 0.5 * (sB0 - sB1);
+
+        if (invertDual)
+        {
+            if (!(b0 > 1.0e-12 && std::fabs (b2) < b0 && std::fabs (b1) < b0 + b2))
+            {
+                designSvfSection (shape, freqHz, gainDb, q, rate, gOut, kOut, m0, m1, m2);
+                return;
+            }
+            const double invB0 = 1.0 / b0;
+            const double na1 = b1 * invB0;
+            const double na2 = b2 * invB0;
+            b2 = a2 * invB0;
+            b1 = a1 * invB0;
+            b0 = invB0;
+            a1 = na1;
+            a2 = na2;
+        }
+    }
 
     // Biquad -> TPT SVF: a1 = 2(g^2 - 1)/a0, a2 = (1 - kg + g^2)/a0, a0 = 1 + kg + g^2
     const double g = std::sqrt (std::max (1.0e-18, (1.0 + a2 + a1) / (1.0 + a2 - a1)));
@@ -201,7 +233,7 @@ void designSection (bool matched, BandShape shape, double freqHz, double gainDb,
 // and Nyquist, so 6 and 18 dB/oct cuts keep their analog shape near Nyquist too.
 void onePoleCoeffs (double fcHz, double rate, bool highPass, bool matched, double& b0, double& b1, double& p) noexcept
 {
-    const double fc = clampd (fcHz, 10.0, 0.48 * rate);
+    const double fc = std::clamp (fcHz, 10.0, 0.48 * rate);
     if (matched)
     {
         p = std::exp (-2.0 * std::numbers::pi * fc / rate);
@@ -239,13 +271,11 @@ double onePoleMagSq (double fcHz, double fHz, double rate, bool highPass, bool a
     {
         double b0, b1, p;
         onePoleCoeffs (fcHz, rate, highPass, matched, b0, b1, p);
-        const double c = std::cos (2.0 * std::numbers::pi * clampd (fHz, 0.0, 0.5 * rate) / rate);
+        const double c = std::cos (2.0 * std::numbers::pi * std::clamp (fHz, 0.0, 0.5 * rate) / rate);
         return (b0 * b0 + b1 * b1 + 2.0 * b0 * b1 * c) / std::max (1.0e-30, 1.0 + p * p - 2.0 * p * c);
     }
-    const double g = analog ? clampd (fcHz, 10.0, 0.48 * rate)
-                            : std::tan (std::numbers::pi * clampd (fcHz, 10.0, 0.48 * rate) / rate);
-    const double w =
-        analog ? clampd (fHz, 0.0, 0.5 * rate) : std::tan (std::numbers::pi * clampd (fHz, 0.0, 0.495 * rate) / rate);
+    const double g = std::clamp (fcHz, 10.0, 0.48 * rate);
+    const double w = std::clamp (fHz, 0.0, 0.5 * rate);
     const double r = w / std::max (1.0e-12, g);
     const double r2 = r * r;
     return highPass ? (r2 / (1.0 + r2)) : (1.0 / (1.0 + r2));
@@ -258,6 +288,30 @@ double butterworthQ (int j, int sections, bool hasFirstOrder) noexcept
     const double angle = (2.0 * (double) (sections - 1 - j) + 1.0) * std::numbers::pi / (2.0 * (double) order);
     return 0.5 / std::sin (angle);
 }
+
+// Cut-filter layout shared by the audio path (updateBandFilter) and the display/FIR response (bandResponseDb) so
+// the curve the user sees can never drift from what the engine runs.
+struct CutLayout
+{
+    bool hasPole;
+    int numSvf;
+};
+
+CutLayout cutLayout (int slopeIdx) noexcept
+{
+    static constexpr int kOrders[] = { 1, 2, 3, 4, 6, 8 }; // 6, 12, 18, 24, 36, 48 dB/oct
+    const int order = kOrders[std::clamp (slopeIdx, 0, 5)];
+    return { order % 2 == 1, order / 2 };
+}
+
+// User Q scales only the sharpest section (0.7071 = pure Butterworth).
+double cutSectionQ (int section, const CutLayout& l, double userQ) noexcept
+{
+    const double qScale = std::clamp (userQ / 0.70710678, 0.4, 8.0);
+    return butterworthQ (section, l.numSvf, l.hasPole) * (section == l.numSvf - 1 ? qScale : 1.0);
+}
+
+double tiltShelfQ (double userQ) noexcept { return std::clamp (userQ * 0.5, 0.25, 1.5); }
 } // namespace
 
 void EqEngine::setupCharacter (Character c)
@@ -329,22 +383,19 @@ void EqEngine::prepare (double sampleRate, bool allowLinearPhase)
         firDirty = false;
         const int firMax = LinearPhaseFir::latencyFor (sr, 2);
         maxLatency = std::max (maxLatency, firMax);
-        int len = 1;
-        while (len < firMax + 1)
-            len <<= 1;
+        const int len = juce::nextPowerOfTwo (firMax + 1);
         firDelay.assign ((std::size_t) len * 4, 0.0);
         firDelayMask = len - 1;
     }
+    natScDelay.setMaximumDelayInSamples (HalfbandStage2x::kLatencySamples);
+    natScDelay.prepare ({ sr, 1, 2 });
+    natScDelay.setDelay (HalfbandStage2x::kLatencySamples);
     spectral.prepare (sr);
     spectral.setParams (target);
     spectralWasUsed = SpectralDynamics::isUsed (target);
     maxLatency += spectral.latency();
-    int dryLen = 64;
-    while (dryLen < maxLatency + 1)
-        dryLen <<= 1;
-    dryDelayL.assign ((std::size_t) dryLen, 0.0);
-    dryDelayR.assign ((std::size_t) dryLen, 0.0);
-    dryDelayMask = dryLen - 1;
+    dryDelay.setMaximumDelayInSamples (maxLatency);
+    dryDelay.prepare ({ sr, 1, 2 });
     reset();
 }
 
@@ -407,12 +458,8 @@ void EqEngine::reset()
     osMainR.reset();
     osScL.reset();
     osScR.reset();
-    natScDelayL.fill (0.0);
-    natScDelayR.fill (0.0);
-    natScWrite = 0;
-    std::fill (dryDelayL.begin(), dryDelayL.end(), 0.0);
-    std::fill (dryDelayR.begin(), dryDelayR.end(), 0.0);
-    dryDelayWrite = 0;
+    natScDelay.reset();
+    dryDelay.reset();
     std::fill (firDelay.begin(), firDelay.end(), 0.0);
     firDelayWrite = 0;
     firSatX1[0] = firSatX1[1] = 0.0;
@@ -451,31 +498,33 @@ void EqEngine::reset()
 void EqEngine::setParams (const EqParams& p, bool snap)
 {
     target = p;
-    target.inputGainDb = (float) clampd (p.inputGainDb, -24.0, 24.0);
-    target.outputGainDb = (float) clampd (p.outputGainDb, -24.0, 24.0);
-    target.gainScale = (float) clampd (p.gainScale, 0.0, 2.0);
-    target.tameDb = (float) clampd (p.tameDb, 0.0, 12.0);
+    target.inputGainDb = std::clamp (p.inputGainDb, -24.0f, 24.0f);
+    target.outputGainDb = std::clamp (p.outputGainDb, -24.0f, 24.0f);
+    target.gainScale = std::clamp (p.gainScale, 0.0f, 2.0f);
+    target.tameDb = std::clamp (p.tameDb, 0.0f, 12.0f);
     target.linearRes = std::clamp (p.linearRes, 0, 2);
     target.soloBand = (p.soloBand >= 0 && p.soloBand < kMaxBands) ? p.soloBand : -1;
 
     for (auto& b : target.bands)
     {
-        b.freqHz = (float) clampd (b.freqHz, 20.0, 20000.0);
-        b.gainDb = (float) clampd (b.gainDb, -24.0, 24.0);
-        b.q = (float) clampd (b.q, 0.1, 18.0);
+        b.freqHz = std::clamp (b.freqHz, 20.0f, 20000.0f);
+        b.gainDb = std::clamp (b.gainDb, -24.0f, 24.0f);
+        b.q = std::clamp (b.q, 0.1f, 18.0f);
         b.slopeIdx = std::clamp (b.slopeIdx, 0, 5);
-        b.dynRangeDb = (float) clampd (b.dynRangeDb, -24.0, 24.0);
-        b.dynThreshDb = (float) clampd (b.dynThreshDb, -60.0, 0.0);
+        b.dynRangeDb = std::clamp (b.dynRangeDb, -24.0f, 24.0f);
+        b.dynThreshDb = std::clamp (b.dynThreshDb, -60.0f, 0.0f);
     }
 
     if (target.character != lastCharacter)
     {
         setupCharacter (target.character);
+        firSatX1[0] = firSatX1[1] = 0.0;
         for (auto& b : bands)
             b.satX1[0] = b.satX1[1] = 0.0;
     }
 
     if (target.phaseMode == PhaseMode::LinearPhase && !firAvailable) target.phaseMode = PhaseMode::ZeroLatency;
+    if (firAvailable) fir.setActive (target.phaseMode == PhaseMode::LinearPhase);
 
     if (target.phaseMode != lastPhaseMode)
     {
@@ -484,12 +533,8 @@ void EqEngine::setParams (const EqParams& p, bool snap)
         osMainR.reset();
         osScL.reset();
         osScR.reset();
-        natScDelayL.fill (0.0);
-        natScDelayR.fill (0.0);
-        natScWrite = 0;
-        std::fill (dryDelayL.begin(), dryDelayL.end(), 0.0);
-        std::fill (dryDelayR.begin(), dryDelayR.end(), 0.0);
-        dryDelayWrite = 0;
+        natScDelay.reset();
+        dryDelay.reset();
         std::fill (firDelay.begin(), firDelay.end(), 0.0);
         if (firAvailable) fir.reset();
         for (auto& b : bands)
@@ -501,11 +546,8 @@ void EqEngine::setParams (const EqParams& p, bool snap)
     {
         spectralWasUsed = used;
         spectral.reset();
-        natScDelayL.fill (0.0);
-        natScDelayR.fill (0.0);
-        natScWrite = 0;
-        std::fill (dryDelayL.begin(), dryDelayL.end(), 0.0);
-        std::fill (dryDelayR.begin(), dryDelayR.end(), 0.0);
+        natScDelay.reset();
+        dryDelay.reset();
     }
 
     if (snap)
@@ -517,8 +559,7 @@ void EqEngine::setParams (const EqParams& p, bool snap)
     if (target.phaseMode == PhaseMode::LinearPhase && firAvailable && target.linearRes != firRequested.linearRes)
     {
         fir.setResolution (target.linearRes); // new length = new latency: start the delay lines clean
-        std::fill (dryDelayL.begin(), dryDelayL.end(), 0.0);
-        std::fill (dryDelayR.begin(), dryDelayR.end(), 0.0);
+        dryDelay.reset();
         std::fill (firDelay.begin(), firDelay.end(), 0.0);
     }
     if (target.phaseMode == PhaseMode::LinearPhase && (firDirty || firChanged (target, firRequested)))
@@ -584,7 +625,7 @@ void EqEngine::updateBandFilter (BandState& bs, const BandParams& bp, double eff
     // Update dynamic detector filter & frequency-adaptive ballistics only when freq/Q/shape/rate changed
     if (detChanged)
     {
-        const double detQ = bp.shape == BandShape::Bell ? clampd (bs.sQ * 0.85, 0.5, 6.0) : 0.70710678;
+        const double detQ = bp.shape == BandShape::Bell ? std::clamp (bs.sQ * 0.85, 0.5, 6.0) : 0.70710678;
         const BandShape detShape =
             (bp.shape == BandShape::LowShelf || bp.shape == BandShape::LowCut)     ? BandShape::HighCut
             : (bp.shape == BandShape::HighShelf || bp.shape == BandShape::HighCut) ? BandShape::LowCut
@@ -598,12 +639,12 @@ void EqEngine::updateBandFilter (BandState& bs, const BandParams& bp, double eff
         // so y^2 + q^2 is a ripple-free envelope there: no 2f gain ripple (3rd-harmonic fuzz) on bass bands.
         // Bandpass tap (k*v1) pairs with k*v2; lowpass (v2) and highpass taps pair with v1.
         // Above ~400 Hz the partner's skirt would leak out-of-band energy into the detector, so it fades out.
-        bs.quadW = clampd ((400.0 - bs.sFreq) / 250.0, 0.0, 1.0);
+        bs.quadW = std::clamp ((400.0 - bs.sFreq) / 250.0, 0.0, 1.0);
         bs.quadFromV2 = (detShape == BandShape::BandPass);
         bs.quadScale = bs.quadFromV2 ? dk : 1.0;
 
         // Faster ballistics at high frequencies (de-ess/harshness), smoother at bass (no low-end distortion).
-        const double logNorm = clampd ((std::log2 (std::max (20.0, bs.sFreq)) - std::log2 (60.0)) / 7.5, 0.0, 1.0);
+        const double logNorm = std::clamp ((std::log2 (std::max (20.0, bs.sFreq)) - std::log2 (60.0)) / 7.5, 0.0, 1.0);
         const double attMs = 22.0 - 18.0 * logNorm;   // 22 ms @ 60 Hz -> 4 ms @ 10 kHz
         const double relMs = 190.0 - 130.0 * logNorm; // 190 ms @ 60 Hz -> 60 ms @ 10 kHz
         bs.attCoeff = std::exp (-1.0 / std::max (1.0, 0.001 * attMs * rate));
@@ -613,22 +654,17 @@ void EqEngine::updateBandFilter (BandState& bs, const BandParams& bp, double eff
     if (bp.shape == BandShape::LowCut || bp.shape == BandShape::HighCut)
     {
         const bool isHp = (bp.shape == BandShape::LowCut);
-        const int order =
-            bp.slopeIdx == 0
-                ? 1
-                : (bp.slopeIdx == 1 ? 2 : (bp.slopeIdx == 2 ? 3 : (bp.slopeIdx == 3 ? 4 : (bp.slopeIdx == 4 ? 6 : 8))));
-        bs.useOnePole = (order % 2 == 1);
-        bs.numSvf = order / 2;
+        const auto layout = cutLayout (bp.slopeIdx);
+        bs.useOnePole = layout.hasPole;
+        bs.numSvf = layout.numSvf;
         if (bs.useOnePole)
         {
             bs.poleL.set (bs.sFreq, rate, isHp, matched);
             bs.poleR.set (bs.sFreq, rate, isHp, matched);
         }
-        // User Q scales the sharpest section slightly (0.7071 = pure Butterworth default at Q=0.71).
-        const double qScale = clampd (bs.sQ / 0.70710678, 0.4, 8.0);
         for (int s = 0; s < bs.numSvf; ++s)
         {
-            const double secQ = butterworthQ (s, bs.numSvf, bs.useOnePole) * (s == bs.numSvf - 1 ? qScale : 1.0);
+            const double secQ = cutSectionQ (s, layout, bs.sQ);
             double g, k, m0, m1, m2;
             designSection (matched, bp.shape, bs.sFreq, 0.0, secQ, rate, g, k, m0, m1, m2);
             bs.secL[s].setCoeffs (g, k, m0, m1, m2);
@@ -640,7 +676,7 @@ void EqEngine::updateBandFilter (BandState& bs, const BandParams& bp, double eff
         bs.useOnePole = false;
         bs.numSvf = 2;
         const double halfG = 0.5 * effectiveGainDb; // positive gain tilts bright (+highs, -lows)
-        const double shelfQ = clampd (bs.sQ * 0.5, 0.25, 1.5);
+        const double shelfQ = tiltShelfQ (bs.sQ);
         double g, k, m0, m1, m2;
         designSection (matched, BandShape::LowShelf, bs.sFreq, -halfG, shelfQ, rate, g, k, m0, m1, m2);
         bs.secL[0].setCoeffs (g, k, m0, m1, m2);
@@ -671,8 +707,11 @@ void EqEngine::processBandsAtRate (double& l, double& r, double scL, double scR,
         auto& bs = bands[(std::size_t) idx];
 
         // Linear Phase: the static curve lives in the FIR; only bands with dynamics run here, at 0 dB static
-        if (dynamicOnly && (bp.dynSpectral || !shapeUsesGain (bp.shape) ||
-                            (std::fabs (bs.sDynRange) <= 0.02 && std::fabs (bs.dynGainDb) < 1.0e-4)))
+        // All Pass is phase-only (flat magnitude, so absent from the FIR) and LTI, so it simply runs here in series.
+        const bool allPass = bp.shape == BandShape::AllPass;
+        if (dynamicOnly && !allPass &&
+            (bp.dynSpectral || !shapeUsesGain (bp.shape) ||
+             (std::fabs (bs.sDynRange) <= 0.02 && std::fabs (bs.dynGainDb) < 1.0e-4)))
         {
             bs.dynGainDb = 0.0;
             return;
@@ -700,7 +739,7 @@ void EqEngine::processBandsAtRate (double& l, double& r, double scL, double scR,
 
             const double levelDb = 10.0 * std::log10 (std::max (bs.envSq, 1.0e-12));
             const double threshDb =
-                bp.dynAuto ? clampd (10.0 * std::log10 (std::max (bs.autoBaseSq, 1.0e-12)) - 2.0, -54.0, -4.0)
+                bp.dynAuto ? std::clamp (10.0 * std::log10 (std::max (bs.autoBaseSq, 1.0e-12)) - 2.0, -54.0, -4.0)
                            : (double) bp.dynThreshDb;
 
             // Smooth 6 dB soft knee into dynamic range
@@ -709,7 +748,7 @@ void EqEngine::processBandsAtRate (double& l, double& r, double scL, double scR,
             if (over > -3.0)
             {
                 const double x = over < 3.0 ? (over + 3.0) * (over + 3.0) / 12.0 : over;
-                amount = clampd (x / 12.0, 0.0, 1.0); // reaches full range at +12 dB above threshold
+                amount = std::clamp (x / 12.0, 0.0, 1.0); // reaches full range at +12 dB above threshold
             }
             const double targetDyn = bs.sDynRange * amount * sGainScale * invSign;
             bs.dynGainDb = dynSmooth * bs.dynGainDb + (1.0 - dynSmooth) * targetDyn;
@@ -721,7 +760,7 @@ void EqEngine::processBandsAtRate (double& l, double& r, double scL, double scR,
         }
 
         const double staticGain = (shapeUsesGain (bp.shape) && !dynamicOnly) ? (bs.sGain * sGainScale * invSign) : 0.0;
-        const double effGain = clampd (staticGain + dynDelta, -30.0, 30.0);
+        const double effGain = std::clamp (staticGain + dynDelta, -30.0, 30.0);
         updateBandFilter (bs, bp, effGain, rate);
 
         const double mix = bs.sBandMix;
@@ -808,6 +847,7 @@ BlockMeters EqEngine::process (float* left, float* right, std::size_t numSamples
     const bool linearPhase = (target.phaseMode == PhaseMode::LinearPhase);
     const double eqRate = naturalPhase ? (2.0 * sr) : sr;
     const int delaySamp = latencySamples();
+    dryDelay.setDelay (delaySamp);
     const int firLat = linearPhase ? fir.latency() : 0;
     bool lpHasGainBand = false, lpHasCutBand = false;
     if (linearPhase && target.character != Character::Clean)
@@ -822,6 +862,7 @@ BlockMeters EqEngine::process (float* left, float* right, std::size_t numSamples
         }
     }
     const bool lpCharacterActive = linearPhase && target.character != Character::Clean && lpHasGainBand && !lpHasCutBand;
+    if (!lpCharacterActive) firSatX1[0] = firSatX1[1] = 0.0;
 
     const double dynSmooth = std::exp (-1.0 / std::max (1.0, 0.0026 * eqRate));
     const double autoBaseAlpha = std::exp (-1.0 / std::max (1.0, 2.5 * eqRate));
@@ -863,8 +904,9 @@ BlockMeters EqEngine::process (float* left, float* right, std::size_t numSamples
     {
         const auto& sb = target.bands[(std::size_t) soloIdx];
         const double sf = sb.freqHz;
-        const double sq =
-            (sb.shape == BandShape::LowCut || sb.shape == BandShape::HighCut) ? 0.70710678 : clampd (sb.q, 0.7, 12.0);
+        const double sq = (sb.shape == BandShape::LowCut || sb.shape == BandShape::HighCut)
+                              ? 0.70710678
+                              : std::clamp ((double) sb.q, 0.7, 12.0);
         const BandShape sh = sb.shape == BandShape::LowCut    ? BandShape::HighCut
                              : sb.shape == BandShape::HighCut ? BandShape::LowCut
                                                               : BandShape::BandPass;
@@ -882,6 +924,27 @@ BlockMeters EqEngine::process (float* left, float* right, std::size_t numSamples
         }
     }
 
+    // Parameters are constant within a block, so settled inactive bands are snapped to their target once here
+    // (activation never chirps) and left out of the per-sample smoothing loop altogether.
+    std::array<int, kMaxBands> smoothedBands{};
+    int numSmoothed = 0;
+    for (int b = 0; b < kMaxBands; ++b)
+    {
+        const auto& bp = target.bands[(std::size_t) b];
+        auto& bs = bands[(std::size_t) b];
+        if (!bp.active && bs.sBandMix <= 1.0e-4)
+        {
+            bs.sFreq = bp.freqHz;
+            bs.sQ = bp.q;
+            bs.sGain = 0.0;
+            bs.sDynRange = 0.0;
+        }
+        else
+        {
+            smoothedBands[(std::size_t) numSmoothed++] = b;
+        }
+    }
+
     double inPeak = 0.0, outPeak = 0.0;
     std::array<double, kMaxBands> peakDyn{};
 
@@ -892,21 +955,13 @@ BlockMeters EqEngine::process (float* left, float* right, std::size_t numSamples
         sGainScale = c * sGainScale + oneMinusC * target.gainScale;
         sBypassMix = c * sBypassMix + oneMinusC * targetActive;
 
-        for (int b = 0; b < kMaxBands; ++b)
+        for (int n = 0; n < numSmoothed; ++n)
         {
+            const int b = smoothedBands[(std::size_t) n];
             const auto& bp = target.bands[(std::size_t) b];
             auto& bs = bands[(std::size_t) b];
             const double targetMix = (bp.active && !bp.bypass) ? 1.0 : 0.0;
             bs.sBandMix = c * bs.sBandMix + oneMinusC * targetMix;
-            if (!bp.active && bs.sBandMix <= 1.0e-4)
-            {
-                // Keep inactive band snapped at target freq/Q so activation never chirps
-                bs.sFreq = bp.freqHz;
-                bs.sQ = bp.q;
-                bs.sGain = 0.0;
-                bs.sDynRange = 0.0;
-                continue;
-            }
             bs.sFreq = c * bs.sFreq + oneMinusC * bp.freqHz;
             bs.sGain = c * bs.sGain + oneMinusC * bp.gainDb;
             bs.sQ = c * bs.sQ + oneMinusC * bp.q;
@@ -915,7 +970,8 @@ BlockMeters EqEngine::process (float* left, float* right, std::size_t numSamples
 
         const double rawL = std::isfinite (left[i]) ? (double) left[i] : 0.0;
         const double rawR = right != nullptr ? (std::isfinite (right[i]) ? (double) right[i] : 0.0) : rawL;
-        const double inGainLin = std::fabs (sInputGainDb) < 1.0e-4 ? 1.0 : dbToLin (sInputGainDb);
+        const double inGainLin =
+            std::fabs (sInputGainDb) < 1.0e-4 ? 1.0 : juce::Decibels::decibelsToGain (sInputGainDb, -200.0);
         const double inL = rawL * inGainLin;
         const double inR = rawR * inGainLin;
         inPeak = std::max (inPeak, right != nullptr ? std::max (std::fabs (inL), std::fabs (inR)) : std::fabs (inL));
@@ -930,17 +986,16 @@ BlockMeters EqEngine::process (float* left, float* right, std::size_t numSamples
         double alignedRawL = rawL, alignedRawR = rawR;
         if (delaySamp > 0)
         {
-            dryDelayL[(std::size_t) dryDelayWrite] = rawL;
-            dryDelayR[(std::size_t) dryDelayWrite] = rawR;
-            const int rPos = (dryDelayWrite - delaySamp) & dryDelayMask;
-            alignedRawL = dryDelayL[(std::size_t) rPos];
-            alignedRawR = dryDelayR[(std::size_t) rPos];
-            dryDelayWrite = (dryDelayWrite + 1) & dryDelayMask;
+            dryDelay.pushSample (0, rawL);
+            dryDelay.pushSample (1, rawR);
+            alignedRawL = dryDelay.popSample (0);
+            alignedRawR = dryDelay.popSample (1);
         }
         const double alignedInL = alignedRawL * inGainLin;
         const double alignedInR = alignedRawR * inGainLin;
 
         double eqL = inL, eqR = inR;
+        double specScL = scL, specScR = scR;
         if (linearPhase)
         {
             fir.process (eqL, eqR);
@@ -958,8 +1013,9 @@ BlockMeters EqEngine::process (float* left, float* right, std::size_t numSamples
                 eqL += characterResidual (eqL - firDelay[rd], firSatX1[0]);
                 eqR += characterResidual (eqR - firDelay[rd + 1], firSatX1[1]);
             }
-            processBandsAtRate (eqL, eqR, firDelay[rd + 2], firDelay[rd + 3], sr, hasExtSc, dynSmooth, autoBaseAlpha,
-                                true);
+            specScL = firDelay[rd + 2];
+            specScR = firDelay[rd + 3];
+            processBandsAtRate (eqL, eqR, specScL, specScR, sr, hasExtSc, dynSmooth, autoBaseAlpha, true);
         }
         else if (!naturalPhase)
         {
@@ -984,21 +1040,12 @@ BlockMeters EqEngine::process (float* left, float* right, std::size_t numSamples
 
         if (spectralWasUsed)
         {
-            double specScL = scL, specScR = scR;
-            if (linearPhase && !firDelay.empty())
+            if (naturalPhase && hasExtSc)
             {
-                const auto rd = (std::size_t) ((firDelayWrite - 1 - firLat) & firDelayMask) * 4;
-                specScL = firDelay[rd + 2];
-                specScR = firDelay[rd + 3];
-            }
-            else if (naturalPhase && hasExtSc)
-            {
-                natScDelayL[(std::size_t) natScWrite] = scL;
-                natScDelayR[(std::size_t) natScWrite] = scR;
-                const auto rd = (std::size_t) ((natScWrite - HalfbandStage2x::kLatencySamples) & 31);
-                specScL = natScDelayL[rd];
-                specScR = natScDelayR[rd];
-                natScWrite = (natScWrite + 1) & 31;
+                natScDelay.pushSample (0, scL);
+                natScDelay.pushSample (1, scR);
+                specScL = natScDelay.popSample (0);
+                specScR = natScDelay.popSample (1);
             }
             spectral.process (eqL, eqR, specScL, specScR, hasExtSc);
         }
@@ -1038,7 +1085,7 @@ BlockMeters EqEngine::process (float* left, float* right, std::size_t numSamples
                     lufsOutPower = lufsAlpha * lufsOutPower + (1.0 - lufsAlpha) * std::max (pOut, 1.0e-9);
                 }
                 const double desired =
-                    clampd (10.0 * std::log10 ((lufsInPower + 1.0e-9) / (lufsOutPower + 1.0e-9)), -12.0, 12.0);
+                    std::clamp (10.0 * std::log10 ((lufsInPower + 1.0e-9) / (lufsOutPower + 1.0e-9)), -12.0, 12.0);
                 autoGainDb = autoSmooth * autoGainDb + (1.0 - autoSmooth) * desired;
             }
         }
@@ -1068,8 +1115,8 @@ BlockMeters EqEngine::process (float* left, float* right, std::size_t numSamples
                 sInR = sInL;
             else if (st == BandStereo::Right)
                 sInL = sInR;
-            finalL = soloL.process (sInL);
-            finalR = soloR.process (sInR);
+            finalL = (1.0 - sBypassMix) * alignedRawL + sBypassMix * soloL.process (sInL);
+            finalR = (1.0 - sBypassMix) * alignedRawR + sBypassMix * soloR.process (sInR);
         }
         else if (target.listen == ListenMode::Delta)
         {
@@ -1078,14 +1125,15 @@ BlockMeters EqEngine::process (float* left, float* right, std::size_t numSamples
         }
         else if (target.listen == ListenMode::Sidechain)
         {
-            finalL = scL;
-            finalR = scR;
+            finalL = (1.0 - sBypassMix) * alignedRawL + sBypassMix * scL;
+            finalR = (1.0 - sBypassMix) * alignedRawR + sBypassMix * scR;
         }
         else
         {
             // Smoothly include decaying autoGainDb even right after Auto-Gain is switched off (no click)
             const double totalOutDb = sOutputGainDb + autoGainDb;
-            const double outLin = std::fabs (totalOutDb) < 1.0e-4 ? 1.0 : dbToLin (totalOutDb);
+            const double outLin =
+                std::fabs (totalOutDb) < 1.0e-4 ? 1.0 : juce::Decibels::decibelsToGain (totalOutDb, -200.0);
             finalL = (1.0 - sBypassMix) * alignedRawL + sBypassMix * (eqL * outLin);
             finalR = (1.0 - sBypassMix) * alignedRawR + sBypassMix * (eqR * outLin);
         }
@@ -1097,8 +1145,8 @@ BlockMeters EqEngine::process (float* left, float* right, std::size_t numSamples
                             right != nullptr ? std::max (std::fabs (finalL), std::fabs (finalR)) : std::fabs (finalL));
     }
 
-    meters.inputPeakDb = linToDb (inPeak);
-    meters.outputPeakDb = linToDb (outPeak);
+    meters.inputPeakDb = (float) juce::Decibels::gainToDecibels (inPeak, -120.0);
+    meters.outputPeakDb = (float) juce::Decibels::gainToDecibels (outPeak, -120.0);
     meters.autoGainDb = (float) autoGainDb;
     for (int b = 0; b < kMaxBands; ++b)
         meters.bandDynDb[(std::size_t) b] = target.bands[(std::size_t) b].dynSpectral && spectralWasUsed
@@ -1134,24 +1182,18 @@ float EqEngine::bandResponseDb (const BandParams& b, float dynOffsetDb, float ga
     const double invSign = invert ? -1.0 : 1.0;
     const double effGain =
         shapeUsesGain (b.shape)
-            ? clampd (((double) b.gainDb * (double) gainScale * invSign) + (double) dynOffsetDb, -30.0, 30.0)
+            ? std::clamp (((double) b.gainDb * (double) gainScale * invSign) + (double) dynOffsetDb, -30.0, 30.0)
             : 0.0;
 
     double magSq = 1.0;
     if (b.shape == BandShape::LowCut || b.shape == BandShape::HighCut)
     {
         const bool isHp = (b.shape == BandShape::LowCut);
-        const int order =
-            b.slopeIdx == 0
-                ? 1
-                : (b.slopeIdx == 1 ? 2 : (b.slopeIdx == 2 ? 3 : (b.slopeIdx == 3 ? 4 : (b.slopeIdx == 4 ? 6 : 8))));
-        const bool hasPole = (order % 2 == 1);
-        const int nSvf = order / 2;
-        if (hasPole) magSq *= onePoleMagSq (b.freqHz, freqHz, rate, isHp, analog, matched);
-        const double qScale = clampd ((double) b.q / 0.70710678, 0.4, 8.0);
-        for (int s = 0; s < nSvf; ++s)
+        const auto layout = cutLayout (b.slopeIdx);
+        if (layout.hasPole) magSq *= onePoleMagSq (b.freqHz, freqHz, rate, isHp, analog, matched);
+        for (int s = 0; s < layout.numSvf; ++s)
         {
-            const double secQ = butterworthQ (s, nSvf, hasPole) * (s == nSvf - 1 ? qScale : 1.0);
+            const double secQ = cutSectionQ (s, layout, b.q);
             double g, k, m0, m1, m2;
             designSection (b.shape, b.freqHz, 0.0, secQ, rate, g, k, m0, m1, m2);
             magSq *= svfSectionMagSq (g, k, m0, m1, m2, freqHz, rate);
@@ -1160,7 +1202,7 @@ float EqEngine::bandResponseDb (const BandParams& b, float dynOffsetDb, float ga
     else if (b.shape == BandShape::TiltShelf)
     {
         const double halfG = 0.5 * effGain;
-        const double shelfQ = clampd ((double) b.q * 0.5, 0.25, 1.5);
+        const double shelfQ = tiltShelfQ (b.q);
         double g, k, m0, m1, m2;
         designSection (BandShape::LowShelf, b.freqHz, -halfG, shelfQ, rate, g, k, m0, m1, m2);
         magSq *= svfSectionMagSq (g, k, m0, m1, m2, freqHz, rate);

@@ -1,6 +1,9 @@
 #include "LinearPhase.h"
 #include "EqEngine.h"
 
+#include <Eigen/Core>
+#include <juce_dsp/juce_dsp.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -11,27 +14,6 @@ namespace justeq
 namespace
 {
 constexpr int kLL = 0, kLR = 1, kRL = 2, kRR = 3;
-
-double besselI0 (double x)
-{
-    double sum = 1.0, term = 1.0;
-    const double x2 = 0.25 * x * x;
-    for (int k = 1; k < 64; ++k)
-    {
-        term *= x2 / (double) (k * k);
-        sum += term;
-        if (term < 1.0e-16 * sum) break;
-    }
-    return sum;
-}
-
-int log2Int (int n)
-{
-    int o = 0;
-    while ((1 << o) < n)
-        ++o;
-    return o;
-}
 } // namespace
 
 LinearPhaseFir::~LinearPhaseFir() { stopWorker(); }
@@ -57,7 +39,11 @@ void LinearPhaseFir::stopWorker()
 {
     if (worker.joinable())
     {
-        quit.store (true, std::memory_order_release);
+        {
+            const std::lock_guard<std::mutex> lk (wakeMutex);
+            quit.store (true, std::memory_order_release);
+        }
+        wakeCv.notify_all();
         worker.join();
     }
     quit.store (false, std::memory_order_release);
@@ -72,11 +58,12 @@ void LinearPhaseFir::prepare (double sampleRate)
     parts = taps / kBlock;
     maxParts = tapsFor (sr, 2) / kBlock;
     fadeBlocks = std::max (4, (int) std::round (0.042 * sr / (double) kBlock));
-    blockFft.init (log2Int (2 * kBlock));
+    blockFft.resize (2 * kBlock);
+    partitionDesignFft.resize (2 * kBlock);
     for (int r = 0; r < 3; ++r)
-        designFfts[(std::size_t) r].init (log2Int (tapsFor (sr, r)));
+        designFfts[(std::size_t) r].resize ((std::size_t) tapsFor (sr, r));
 
-    const auto bins = (std::size_t) (kBlock + 1);
+    const auto bins = (std::size_t) kBlock;
     for (int c = 0; c < 2; ++c)
     {
         inPrev[(std::size_t) c].assign ((std::size_t) kBlock, 0.0);
@@ -159,12 +146,16 @@ bool LinearPhaseFir::isSettled() const
 
 void LinearPhaseFir::workerLoop()
 {
+    juce::ScopedNoDenormals noDenormals;
     while (!quit.load (std::memory_order_acquire))
     {
         if (requested.load (std::memory_order_acquire) == designed.load (std::memory_order_relaxed) ||
             ready.load (std::memory_order_acquire) >= 0 || fading.load (std::memory_order_acquire))
         {
-            std::this_thread::sleep_for (std::chrono::milliseconds (2));
+            const auto waitMs = modeActive.load (std::memory_order_relaxed) ? std::chrono::milliseconds (4)
+                                                                            : std::chrono::milliseconds (50);
+            std::unique_lock<std::mutex> lk (wakeMutex);
+            wakeCv.wait_for (lk, waitMs, [this] { return quit.load (std::memory_order_acquire); });
             continue;
         }
 
@@ -210,7 +201,7 @@ void LinearPhaseFir::design (const EqParams& p, Slot& out)
 {
     const int res = std::clamp (p.linearRes, 0, 2);
     const int taps = tapsFor (sr, res), parts = taps / kBlock; // this design's length (may differ from the live one)
-    const auto& designFft = designFfts[(std::size_t) res];
+    auto& designFft = designFfts[(std::size_t) res];
     const int half = taps / 2;
     const auto nb = (std::size_t) (half + 1);
 
@@ -229,8 +220,9 @@ void LinearPhaseFir::design (const EqParams& p, Slot& out)
         for (std::size_t k = 0; k < nb; ++k)
         {
             const double f = k == 0 ? 0.0 : (double) k * sr / (double) taps;
-            g[k] *= std::pow (
-                10.0, 0.05 * EqEngine::bandResponseDb (b, 0.0f, p.gainScale, p.invert, f, sr, PhaseMode::LinearPhase));
+            g[k] *= juce::Decibels::decibelsToGain (
+                (double) EqEngine::bandResponseDb (b, 0.0f, p.gainScale, p.invert, f, sr, PhaseMode::LinearPhase),
+                -140.0);
         }
     }
 
@@ -248,10 +240,16 @@ void LinearPhaseFir::design (const EqParams& p, Slot& out)
     }
 
     constexpr double beta = 8.0;
-    const double invI0 = 1.0 / besselI0 (beta);
-    std::vector<std::complex<double>> buf ((std::size_t) taps), part ((std::size_t) (2 * kBlock));
-    std::vector<double> h ((std::size_t) taps);
-    const auto bins = (std::size_t) (kBlock + 1);
+    const double invI0 = 1.0 / juce::dsp::SpecialFunctions::besselI0 (beta);
+    std::vector<std::complex<double>> packed ((std::size_t) half);
+    std::vector<double> impulse ((std::size_t) taps), window ((std::size_t) taps), part (2 * kBlock, 0.0);
+    const auto bins = (std::size_t) kBlock;
+    for (int n = 1; n < taps; ++n)
+    {
+        const double x = (double) (n - half) / (double) half;
+        window[(std::size_t) n] =
+            juce::dsp::SpecialFunctions::besselI0 (beta * std::sqrt (std::max (0.0, 1.0 - x * x))) * invI0 / taps;
+    }
 
     for (int f = 0; f < 4; ++f)
     {
@@ -261,26 +259,20 @@ void LinearPhaseFir::design (const EqParams& p, Slot& out)
             std::fill (dst.begin(), dst.end(), std::complex<double>{});
             continue;
         }
-        // Real, even spectrum -> real zero-phase impulse; centre it at taps/2 and window it
-        for (std::size_t k = 0; k < nb; ++k)
-            buf[k] = resp[f][k];
-        for (std::size_t k = 1; k < (std::size_t) half; ++k)
-            buf[(std::size_t) taps - k] = resp[f][k];
-        designFft.inverse (buf.data());
-        for (int n = 0; n < taps; ++n)
-        {
-            const double x = (double) (n - half) / (double) half;
-            const double w = n == 0 ? 0.0 : besselI0 (beta * std::sqrt (std::max (0.0, 1.0 - x * x))) * invI0;
-            h[(std::size_t) n] = buf[(std::size_t) ((n - half + taps) % taps)].real() * w;
-        }
-        // Partition into kBlock-tap pieces, each zero-padded to 2 * kBlock for overlap-save
+        // The real FFT packs the independent DC and Nyquist bins into bin 0.
+        packed.front() = { resp[f].front(), resp[f].back() };
+        std::copy (resp[f].begin() + 1, resp[f].end() - 1, packed.begin() + 1);
+        designFft.ifft (packed.data(), impulse.data());
+
+        // Centre the impulse and partition it into zero-padded overlap-save blocks.
         for (int pi = 0; pi < parts; ++pi)
         {
-            std::fill (part.begin(), part.end(), std::complex<double>{});
             for (int i = 0; i < kBlock; ++i)
-                part[(std::size_t) i] = h[(std::size_t) (pi * kBlock + i)];
-            blockFft.forward (part.data());
-            std::copy_n (part.begin(), bins, dst.begin() + (std::ptrdiff_t) ((std::size_t) pi * bins));
+            {
+                const int n = pi * kBlock + i;
+                part[(std::size_t) i] = impulse[(std::size_t) ((n + half) % taps)] * window[(std::size_t) n];
+            }
+            partitionDesignFft.fft (part.data(), dst.data() + (std::size_t) pi * bins);
         }
     }
     out.cross = cross;
@@ -289,21 +281,24 @@ void LinearPhaseFir::design (const EqParams& p, Slot& out)
 
 void LinearPhaseFir::accumulate (const Slot& s, int filter, int input, std::complex<double>* acc) const noexcept
 {
-    const auto bins = (std::size_t) (kBlock + 1);
+    const auto bins = (std::size_t) kBlock;
     const auto& x = fdl[(std::size_t) input];
     const auto& h = s.h[(std::size_t) filter];
     for (int p = 0; p < parts; ++p)
     {
         const auto* xp = x.data() + (std::size_t) ((fdlHead - p + parts) % parts) * bins;
         const auto* hp = h.data() + (std::size_t) p * bins;
-        for (std::size_t k = 0; k < bins; ++k)
-            acc[k] += xp[k] * hp[k];
+        acc[0] += std::complex<double> { xp[0].real() * hp[0].real(), xp[0].imag() * hp[0].imag() };
+        using Spectrum = Eigen::ArrayXcd;
+        const auto remaining = static_cast<Eigen::Index> (bins - 1);
+        Eigen::Map<Spectrum> (acc + 1, remaining) +=
+            Eigen::Map<const Spectrum> (xp + 1, remaining) * Eigen::Map<const Spectrum> (hp + 1, remaining);
     }
 }
 
 void LinearPhaseFir::processBlock() noexcept
 {
-    const auto bins = (std::size_t) (kBlock + 1);
+    const auto bins = (std::size_t) kBlock;
     if (!fading.load (std::memory_order_relaxed) && ready.load (std::memory_order_acquire) >= 0)
     {
         const int r = ready.load();
@@ -329,14 +324,9 @@ void LinearPhaseFir::processBlock() noexcept
 
     for (int c = 0; c < 2; ++c)
     {
-        for (int i = 0; i < kBlock; ++i)
-        {
-            scratch[(std::size_t) i] = inPrev[(std::size_t) c][(std::size_t) i];
-            scratch[(std::size_t) (kBlock + i)] = inCur[(std::size_t) c][(std::size_t) i];
-        }
-        blockFft.forward (scratch.data());
-        std::copy_n (scratch.begin(), bins,
-                     fdl[(std::size_t) c].begin() + (std::ptrdiff_t) ((std::size_t) fdlHead * bins));
+        juce::FloatVectorOperations::copy (scratch.data(), inPrev[(std::size_t) c].data(), kBlock);
+        juce::FloatVectorOperations::copy (scratch.data() + kBlock, inCur[(std::size_t) c].data(), kBlock);
+        blockFft.fft (scratch.data(), fdl[(std::size_t) c].data() + (std::size_t) fdlHead * bins);
         std::swap (inPrev[(std::size_t) c], inCur[(std::size_t) c]);
     }
 
@@ -345,13 +335,8 @@ void LinearPhaseFir::processBlock() noexcept
         std::fill (acc.begin(), acc.end(), std::complex<double>{});
         accumulate (s, outCh == 0 ? kLL : kRR, outCh, acc.data());
         if (s.cross) accumulate (s, outCh == 0 ? kLR : kRL, 1 - outCh, acc.data());
-        for (std::size_t k = 0; k < bins; ++k)
-            scratch[k] = acc[k];
-        for (std::size_t k = 1; k < (std::size_t) kBlock; ++k)
-            scratch[(std::size_t) (2 * kBlock) - k] = std::conj (acc[k]);
-        blockFft.inverse (scratch.data());
-        for (int i = 0; i < kBlock; ++i)
-            dst[(std::size_t) i] = scratch[(std::size_t) (kBlock + i)].real();
+        blockFft.ifft (acc.data(), scratch.data());
+        juce::FloatVectorOperations::multiply (dst.data(), scratch.data() + kBlock, 1.0 / (double) (2 * kBlock), kBlock);
     };
 
     const bool isFading = fading.load (std::memory_order_relaxed);

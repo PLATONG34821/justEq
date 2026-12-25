@@ -1,3 +1,6 @@
+# /// script
+# dependencies = ["numpy==2.5.5", "soundfile==0.13.1"]
+# ///
 #!/usr/bin/env python3
 """Real-DAW check: renders justEq inside Tracktion Waveform (14+) with its headless renderer.
 
@@ -7,11 +10,14 @@ state saved the way hosts store it, renders every track to its own file, and che
   - the saved state is restored (a +6 dB bell at 80 Hz measures +6 dB)
   - flat settings stay transparent
 
-Usage: tools/waveform_check.py <justeq_daw_test binary> [work_dir]
+Usage: uv run tools/waveform_check.py <justeq_daw_test binary> [work_dir]
 Waveform only hosts plug-ins it has scanned: if justEq is missing from its plug-in list, this adds the two
 entries a scan would add (after backing the list up next to it as *.before-justEq.bak).
 """
-import math, os, random, re, struct, subprocess, sys
+import math, os, random, re, subprocess, sys
+
+import numpy as np
+import soundfile as sf
 from xml.sax.saxutils import escape as xml_escape
 
 WAVEFORM = "/Applications/Waveform 14.app/Contents/MacOS/Waveform 14"
@@ -40,42 +46,25 @@ def run(cmd):
 def write_test_wav(path):
     random.seed(7)
     parts = [(40.0 * 400.0 ** random.random(), random.random() * 2 * math.pi) for _ in range(24)]
-    frames = bytearray()
-    for i in range(int(SR * SECS)):
-        t = i / SR
-        env = math.sin(math.pi * math.fmod(t, 0.3) / 0.3) ** 2
-        v = 0.04 * env * sum(math.sin(2 * math.pi * f * t + ph) for f, ph in parts) + 0.15 * math.sin(2 * math.pi * 80.0 * t)
-        frames += struct.pack('<ff', v, v)
-    hdr = b'RIFF' + struct.pack('<I', 36 + len(frames)) + b'WAVEfmt ' + struct.pack('<IHHIIHH', 16, 3, 2, SR, SR * 8, 8, 32) \
-        + b'data' + struct.pack('<I', len(frames))
-    with open(path, 'wb') as f:
-        f.write(hdr + frames)
+    freqs = np.array([f for f, _ in parts], dtype=np.float64)[:, None]
+    phases = np.array([ph for _, ph in parts], dtype=np.float64)[:, None]
+    t = np.arange(int(SR * SECS), dtype=np.float64) / SR
+    env = np.sin(np.pi * np.fmod(t, 0.3) / 0.3) ** 2
+    v = 0.04 * env * np.sin(2 * math.pi * freqs * t + phases).sum(axis=0) + 0.15 * np.sin(2 * math.pi * 80.0 * t)
+    sf.write(path, np.column_stack((v, v)), SR, subtype='FLOAT')
 
 
 def read_wav_left(path):
-    with open(path, 'rb') as f:
-        b = f.read()
-    i, fmt = 12, None
-    while i + 8 <= len(b):
-        cid, sz = b[i:i + 4], struct.unpack('<I', b[i + 4:i + 8])[0]
-        if i + 8 + sz > len(b):
-            raise ValueError('truncated WAV chunk in ' + path)
-        if cid == b'fmt ' and sz >= 16:
-            fmt = struct.unpack('<HHIIHH', b[i + 8:i + 24])
-        if cid == b'data':
-            if fmt is None or fmt[1] == 0:
-                raise ValueError('missing or invalid fmt chunk in ' + path)
-            d = b[i + 8:i + 8 + sz]
-            assert fmt[0] == 3 and fmt[5] == 32, 'expected 32-bit float'
-            return struct.unpack('<%df' % (len(d) // 4), d)[0::fmt[1]]
-        i += 8 + sz + (sz & 1)
-    raise ValueError('missing data chunk in ' + path)
+    with sf.SoundFile(path) as f:
+        if f.format not in ('WAV', 'WAVEX') or f.subtype != 'FLOAT' or f.samplerate != SR:
+            raise ValueError(f'expected a {SR} Hz 32-bit float WAV: {path}')
+        return f.read(dtype='float64', always_2d=True)[:, 0]
 
 
 def tone_amp(x, f, a, b):
-    re_ = sum(x[i] * math.cos(2 * math.pi * f * i / SR) for i in range(a, b))
-    im = sum(x[i] * math.sin(2 * math.pi * f * i / SR) for i in range(a, b))
-    return 2 * math.hypot(re_, im) / (b - a)
+    angle = (2 * math.pi * f / SR) * np.arange(a, b, dtype=np.float64)
+    seg = x[a:b]
+    return 2 * math.hypot(float(np.dot(seg, np.cos(angle))), float(np.dot(seg, np.sin(angle)))) / (b - a)
 
 
 def main():
@@ -160,7 +149,8 @@ def main():
     for name, fmt, setup in tracks[1:]:
         x = read_wav_left(os.path.join(work, 'out', name + '.wav'))
         a, b = 100000, 160000
-        best = min(((lag, max(abs(x[i] - dry[i - lag]) for i in range(a, b, 7)))
+        seg_x = x[a:b:7]
+        best = min(((lag, float(np.max(np.abs(seg_x - dry[a - lag:b - lag:7]))))
                     for lag in sorted({0, latency[name], -latency[name], *range(-40, 41)})), key=lambda e: e[1])
         g80 = 20 * math.log10(tone_amp(x, 80, 96000, 192000) / tone_amp(dry, 80, 96000, 192000))
         expect_bell = setup == 'linbell'

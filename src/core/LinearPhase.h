@@ -5,6 +5,7 @@
 #include <array>
 #include <atomic>
 #include <complex>
+#include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -47,6 +48,11 @@ public:
     void reset();
     int latency() const { return taps / 2 + kBlock; }
 
+    /** Real-time safe: tells the designer thread whether Linear Phase is currently selected (saves idle wakeups). */
+    void setActive (bool activeNow) noexcept { modeActive.store (activeNow, std::memory_order_relaxed); }
+    /** Non-real-time: nudge the designer thread immediately when switching to Linear Phase from the message thread. */
+    void wake() noexcept { wakeCv.notify_one(); }
+
     /** Real-time safe: ask for a filter matching `p` (designed in the background, then crossfaded in).
         Returns false if the designer was busy copying the previous request; call again next block. */
     bool request (const EqParams& p);
@@ -63,7 +69,7 @@ private:
     {
         bool cross = false;                     // LR / RL terms present (any Mid / Side band)
         int taps = 0;                           // length this slot was designed for
-        std::vector<std::complex<double>> h[4]; // [filter][partition * (kBlock + 1) + bin]: LL, LR, RL, RR
+        std::vector<std::complex<double>> h[4]; // [filter][partition * kBlock + bin]: LL, LR, RL, RR
     };
 
     void design (const EqParams& p, Slot& out);
@@ -74,13 +80,14 @@ private:
 
     double sr = 48000.0;
     int taps = 0, parts = 0, maxParts = 0, resolution = 1;
-    Fft blockFft;                  // 2 * kBlock
-    std::array<Fft, 3> designFfts; // one per resolution
+    RealFft blockFft, partitionDesignFft; // 2 * kBlock, one plan per thread
+    std::array<RealFft, 3> designFfts; // one per resolution
 
     // Streaming state (audio thread)
     std::array<std::vector<double>, 2> inPrev, inCur, outCur, outFade;
-    std::array<std::vector<std::complex<double>>, 2> fdl; // [input][partition * (kBlock + 1) + bin]
-    std::vector<std::complex<double>> scratch, accA, accB;
+    std::array<std::vector<std::complex<double>>, 2> fdl; // [input][partition * kBlock + bin]
+    std::vector<double> scratch;
+    std::vector<std::complex<double>> accA, accB;
     int pos = 0, fdlHead = 0;
 
     // Two filter slots: one active, the other free / being designed / fading out
@@ -94,8 +101,10 @@ private:
     // Design requests (audio thread -> worker, lock-free on audio thread; designMutex only serializes worker & designNow)
     std::atomic_flag reqLock = ATOMIC_FLAG_INIT;
     std::unique_ptr<EqParams> pending;
-    std::mutex designMutex;
+    std::mutex designMutex, wakeMutex;
+    std::condition_variable wakeCv;
     std::atomic<unsigned> requested{ 0 }, designed{ 0 }, installed{ 0 };
+    std::atomic<bool> modeActive{ false };
     std::atomic<bool> quit{ false };
     std::thread worker;
 };

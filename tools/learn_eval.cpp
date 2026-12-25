@@ -17,18 +17,26 @@
 #include "../src/core/CurveModel.h"
 #include "../src/core/EqEngine.h"
 
+#include "WavReader.h"
+
+#include <CLI/CLI.hpp>
+#include <Eigen/Core>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <numbers>
+#include <set>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <tuple>
 #include <vector>
@@ -49,88 +57,7 @@ struct Clip
 // Reads `seconds` of a 16/24/32-bit PCM or float WAV starting at `startFrac` of its length.
 bool readWavSegment (const fs::path& path, double startFrac, double seconds, Clip& out)
 {
-    std::ifstream in (path, std::ios::binary);
-    char riff[12];
-    if (!in.read (riff, 12) || std::memcmp (riff, "RIFF", 4) != 0 || std::memcmp (riff + 8, "WAVE", 4) != 0)
-        return false;
-    uint16_t fmtTag = 0, channels = 0, bits = 0;
-    uint32_t rate = 0;
-    while (in)
-    {
-        char id[4];
-        uint32_t sz = 0;
-        if (!in.read (id, 4) || !in.read (reinterpret_cast<char*> (&sz), 4)) return false;
-        if (std::memcmp (id, "fmt ", 4) == 0)
-        {
-            if (sz < 16 || sz > 65536u) return false;
-            std::vector<char> f (sz);
-            if (!in.read (f.data(), (std::streamsize) sz)) return false;
-            if ((sz & 1u) != 0 && !in.seekg (1, std::ios::cur)) return false;
-            std::memcpy (&fmtTag, f.data(), 2);
-            std::memcpy (&channels, f.data() + 2, 2);
-            std::memcpy (&rate, f.data() + 4, 4);
-            std::memcpy (&bits, f.data() + 14, 2);
-            if (fmtTag == 0xfffe && sz >= 26) std::memcpy (&fmtTag, f.data() + 24, 2);
-        }
-        else if (std::memcmp (id, "data", 4) == 0)
-        {
-            constexpr uint32_t kMaxDataBytes = 512u * 1024u * 1024u;
-            const bool validFmt =
-                (fmtTag == 1 && (bits == 16 || bits == 24 || bits == 32)) || (fmtTag == 3 && bits == 32);
-            const std::size_t bps = bits / 8, frameBytes = bps * channels;
-            if (!validFmt || rate < 8000u || rate > 384000u || channels == 0 || channels > 16 || frameBytes == 0 ||
-                sz == 0 || sz > kMaxDataBytes)
-                return false;
-            const std::size_t frames = sz / frameBytes;
-            const auto want = (std::size_t) (seconds * rate);
-            if (want == 0 || frames < want) return false;
-            const auto start = (std::size_t) (startFrac * (double) (frames - want));
-            if (!in.seekg ((std::streamoff) (start * frameBytes), std::ios::cur)) return false;
-            const std::size_t rawBytes = want * frameBytes;
-            if (rawBytes > kMaxDataBytes) return false;
-            std::vector<uint8_t> raw (rawBytes);
-            if (!in.read (reinterpret_cast<char*> (raw.data()), (std::streamsize) raw.size())) return false;
-            auto sample = [&] (const uint8_t* s) -> float
-            {
-                if (fmtTag == 3 && bits == 32)
-                {
-                    float v;
-                    std::memcpy (&v, s, 4);
-                    return v;
-                }
-                if (fmtTag == 1 && bits == 16)
-                {
-                    int16_t v;
-                    std::memcpy (&v, s, 2);
-                    return (float) v / 32768.0f;
-                }
-                if (fmtTag == 1 && bits == 24)
-                    return (float) ((int32_t) s[0] | ((int32_t) s[1] << 8) | ((int32_t) (int8_t) s[2] << 16)) /
-                           8388608.0f;
-                if (fmtTag == 1 && bits == 32)
-                {
-                    int32_t v;
-                    std::memcpy (&v, s, 4);
-                    return (float) v / 2147483648.0f;
-                }
-                return 0.0f;
-            };
-            out.sr = rate;
-            out.l.resize (want);
-            out.r.resize (want);
-            for (std::size_t i = 0; i < want; ++i)
-            {
-                out.l[i] = sample (raw.data() + i * frameBytes);
-                out.r[i] = channels > 1 ? sample (raw.data() + i * frameBytes + bps) : out.l[i];
-            }
-            return true;
-        }
-        else
-        {
-            if (!in.seekg ((std::streamoff) ((std::uint64_t) sz + (sz & 1u)), std::ios::cur)) return false;
-        }
-    }
-    return false;
+    return tools::readWavFile (path, out.sr, out.l, out.r, { .seconds = seconds, .startFraction = startFrac });
 }
 
 struct Rng
@@ -380,6 +307,138 @@ struct Excerpt
     int group = 3;
 };
 
+constexpr std::array<const char*, curve::kGroups> kGroupFolders{
+    "vocal", "drums", "bass", "other", "acoustic-guitar", "electric-guitar", "piano-keys", "organ", "saxophone",
+    "acoustic-piano"
+};
+
+constexpr std::array kRequiredPairedGroups{ 0, 1, 2, 4, 5 };
+constexpr std::array kPairedGroups{ 0, 1, 2, 4, 5, 6, 7, 8, 9 };
+
+struct PairedExcerpt
+{
+    SpectralProfile before;
+    SpectralProfile after;
+    int group;
+    std::string song;
+};
+
+std::vector<PairedExcerpt> loadPairs (const fs::path& split, std::set<fs::path>& seenSongs, int focusGroup)
+{
+    std::vector<PairedExcerpt> out;
+    std::array<int, curve::kGroups> counts{};
+    for (const auto& song : listSongs (split))
+    {
+        if (!seenSongs.insert (song.filename()).second)
+            throw std::runtime_error ("Song appears in multiple splits: " + song.filename().string());
+
+        for (int group : kPairedGroups)
+        {
+            if (focusGroup >= 0 && group != focusGroup) continue;
+            for (const auto& pair : listSongs (song / kGroupFolders[(std::size_t) group]))
+            {
+                Clip before, after;
+                if (!readWavSegment (pair / "before.wav", 0.0, 0.0, before) ||
+                    !readWavSegment (pair / "after.wav", 0.0, 0.0, after) ||
+                    before.sr != after.sr || before.l.size() != after.l.size())
+                    throw std::runtime_error ("Expected aligned before.wav and after.wav: " + pair.string());
+
+                const auto segmentSize = (std::size_t) (kClipSec * before.sr);
+                for (std::size_t pos = 0; pos < before.l.size(); pos += segmentSize)
+                {
+                    const auto size = std::min (segmentSize, before.l.size() - pos);
+                    if (size < (std::size_t) before.sr) break;
+                    const auto x = analyzeSpectrum (before.l.data() + pos, before.r.data() + pos, size, before.sr);
+                    const auto y = analyzeSpectrum (after.l.data() + pos, after.r.data() + pos, size, after.sr);
+                    if (!x.valid || !y.valid || std::min (x.broadbandMeanDb, y.broadbandMeanDb) < -55.0f)
+                        continue;
+                    out.push_back ({ x, y, group, song.filename().string() });
+                    ++counts[(std::size_t) group];
+                }
+            }
+        }
+    }
+
+    const auto requireGroup = [&] (int group)
+    {
+        if (counts[(std::size_t) group] == 0)
+            throw std::runtime_error ("No audible EQ pairs for " + std::string (kGroupFolders[(std::size_t) group]) +
+                                      " in " + split.string());
+    };
+    if (focusGroup >= 0)
+        requireGroup (focusGroup);
+    else
+        for (int group : kRequiredPairedGroups)
+            requireGroup (group);
+    return out;
+}
+
+struct PairScore
+{
+    double before = 0.0, after = 0.0;
+    int count = 0;
+};
+
+double scorePairs (const std::vector<PairedExcerpt>& pairs, const curve::Weights& weights, bool report = false)
+{
+    curve::setOverride (&weights);
+    std::map<std::string_view, std::array<PairScore, curve::kGroups>> bySong;
+    for (const auto& pair : pairs)
+    {
+        auto corrected = pair.before.bandAbsDb;
+        const auto correction = curve::predictCorrection (pair.before, pair.group);
+        for (std::size_t band = 0; band < corrected.size(); ++band)
+            corrected[band] += correction[band];
+        auto& score = bySong[pair.song][(std::size_t) pair.group];
+        score.before += specDistance (pair.before.bandAbsDb, pair.after.bandAbsDb);
+        score.after += specDistance (corrected, pair.after.bandAbsDb);
+        ++score.count;
+    }
+    curve::setOverride (nullptr);
+
+    std::array<PairScore, curve::kGroups> groupTotals{};
+    std::array<int, curve::kGroups> songsPerGroup{};
+    for (const auto& [song, scores] : bySong)
+    {
+        double songBefore = 0.0, songAfter = 0.0;
+        int groups = 0;
+        for (int group : kPairedGroups)
+        {
+            const auto index = (std::size_t) group;
+            const auto& score = scores[index];
+            if (score.count == 0) continue;
+            auto& total = groupTotals[index];
+            const double before = score.before / score.count, after = score.after / score.count;
+            total.before += before;
+            total.after += after;
+            total.count += score.count;
+            ++songsPerGroup[index];
+            songBefore += before;
+            songAfter += after;
+            ++groups;
+        }
+        if (report)
+            std::printf ("  Song %.*s: %.3f -> %.3f dB mean error (%d groups)\n", (int) song.size(), song.data(),
+                         songBefore / groups, songAfter / groups, groups);
+    }
+
+    double total = 0.0;
+    int measuredGroups = 0;
+    for (int group : kPairedGroups)
+    {
+        const auto index = (std::size_t) group;
+        if (songsPerGroup[index] == 0) continue;
+        const auto& score = groupTotals[index];
+        const double distance = score.after / songsPerGroup[index];
+        total += distance;
+        ++measuredGroups;
+        if (report)
+            std::printf ("  %-16s %.3f -> %.3f dB spectral error (%d excerpts)\n", kGroupFolders[index],
+                         score.before / songsPerGroup[index], distance, score.count);
+    }
+    return total / measuredGroups;
+}
+
 std::vector<Excerpt> extractExcerpts (const std::vector<fs::path>& songs)
 {
     static const std::array<std::pair<const char*, int>, 5> stems{
@@ -450,15 +509,6 @@ struct Grad
     std::array<float, curve::kH2> b2{};
     std::array<float, curve::kOut * curve::kH2> w3{};
     std::array<float, curve::kOut> b3{};
-    void zero()
-    {
-        w1.fill (0.0f);
-        b1.fill (0.0f);
-        w2.fill (0.0f);
-        b2.fill (0.0f);
-        w3.fill (0.0f);
-        b3.fill (0.0f);
-    }
 };
 
 struct AdamW
@@ -467,7 +517,8 @@ struct AdamW
     int stepCount = 0;
 };
 
-void stepAdamW (curve::Weights& w, AdamW& opt, const Grad& g, float lr, float wd)
+void stepAdamW (curve::Weights& w, AdamW& opt, const Grad& g, float lr, float wd, bool adaptGroupsAndOutput,
+                bool adaptSingleGroup)
 {
     ++opt.stepCount;
     const float b1 = 0.9f, b2 = 0.999f, eps = 1.0e-8f;
@@ -475,12 +526,7 @@ void stepAdamW (curve::Weights& w, AdamW& opt, const Grad& g, float lr, float wd
     const float corr2 = 1.0f / (1.0f - std::pow (b2, (float) opt.stepCount));
 
     auto normSq = [] (const auto& arr)
-    {
-        double s = 0.0;
-        for (float x : arr)
-            s += (double) x * (double) x;
-        return s;
-    };
+    { return Eigen::Map<const Eigen::ArrayXf> (arr.data(), (Eigen::Index) arr.size()).cast<double>().square().sum(); };
     const double totalSq =
         normSq (g.w1) + normSq (g.b1) + normSq (g.w2) + normSq (g.b2) + normSq (g.w3) + normSq (g.b3);
     const double norm = std::sqrt (totalSq);
@@ -488,31 +534,37 @@ void stepAdamW (curve::Weights& w, AdamW& opt, const Grad& g, float lr, float wd
 
     auto upd = [&] (auto& param, auto& m, auto& v, const auto& grad, float decay)
     {
-        for (std::size_t i = 0; i < param.size(); ++i)
-        {
-            const float gi = grad[i] * clip;
-            m[i] = b1 * m[i] + (1.0f - b1) * gi;
-            v[i] = b2 * v[i] + (1.0f - b2) * gi * gi;
-            const float mh = m[i] * corr1;
-            const float vh = v[i] * corr2;
-            param[i] *= (1.0f - lr * decay);
-            param[i] -= lr * mh / (std::sqrt (vh) + eps);
-        }
+        const auto n = (Eigen::Index) param.size();
+        Eigen::Map<Eigen::ArrayXf> p (param.data(), n);
+        Eigen::Map<Eigen::ArrayXf> mv (m.data(), n);
+        Eigen::Map<Eigen::ArrayXf> vv (v.data(), n);
+        const Eigen::Map<const Eigen::ArrayXf> gv (grad.data(), n);
+        const auto gi = gv * clip;
+        mv = b1 * mv + (1.0f - b1) * gi;
+        vv = b2 * vv + (1.0f - b2) * gi.square();
+        p = p * (1.0f - lr * decay) - lr * (mv * corr1) / ((vv * corr2).sqrt() + eps);
     };
-    upd (w.w1, opt.m.w1, opt.v.w1, g.w1, wd);
-    upd (w.b1, opt.m.b1, opt.v.b1, g.b1, 0.0f);
-    upd (w.w2, opt.m.w2, opt.v.w2, g.w2, wd);
-    upd (w.b2, opt.m.b2, opt.v.b2, g.b2, 0.0f);
-    upd (w.w3, opt.m.w3, opt.v.w3, g.w3, wd);
-    upd (w.b3, opt.m.b3, opt.v.b3, g.b3, 0.0f);
+    const bool freezeFeatures = adaptGroupsAndOutput || adaptSingleGroup;
+    upd (w.w1, opt.m.w1, opt.v.w1, g.w1, freezeFeatures ? 0.0f : wd);
+    if (!freezeFeatures)
+    {
+        upd (w.b1, opt.m.b1, opt.v.b1, g.b1, 0.0f);
+        upd (w.w2, opt.m.w2, opt.v.w2, g.w2, wd);
+        upd (w.b2, opt.m.b2, opt.v.b2, g.b2, 0.0f);
+    }
+    if (!adaptSingleGroup)
+    {
+        upd (w.w3, opt.m.w3, opt.v.w3, g.w3, wd);
+        upd (w.b3, opt.m.b3, opt.v.b3, g.b3, 0.0f);
+    }
 }
 
-bool writeCurveWeightsHeader (const fs::path& outPath, const curve::Weights& w, std::size_t numExcerpts)
+bool writeCurveWeightsHeader (const fs::path& outPath, const curve::Weights& w, std::size_t numExcerpts, bool paired)
 {
     std::ofstream out (outPath);
     if (!out) return false;
     out << "// Auto-generated by tools/learn_eval.cpp --train-curve on " << numExcerpts
-        << " real MUSDB18-HQ train excerpts — do not edit by hand.\n"
+        << (paired ? " paired EQ train excerpts" : " MUSDB18-HQ train excerpts") << " — do not edit by hand.\n"
         << "#pragma once\n\n"
         << "#include \"CurveModel.h\"\n\n"
         << "namespace justeq::curve\n{\n"
@@ -541,24 +593,50 @@ bool writeCurveWeightsHeader (const fs::path& outPath, const curve::Weights& w, 
     return (bool) out;
 }
 
-int runTrainCurve (const fs::path& root, const fs::path& outHeader, int maxSongs, const LearnTuning& baseTuning)
+int runTrainCurve (const fs::path& root, const fs::path& outHeader, int maxSongs, const LearnTuning& baseTuning,
+                   bool paired, bool adaptGroupsAndOutput, int focusGroup)
 {
-    auto trainSplitSongs = listSongs (root / "train", maxSongs);
-    if (trainSplitSongs.size() < 4)
+    std::vector<Excerpt> trainExcerpts;
+    std::vector<Case> valCases;
+    std::vector<PairedExcerpt> trainPairs, valPairs, testPairs;
+    if (paired)
     {
-        std::fprintf (stderr, "Not enough songs in %s\n", (root / "train").string().c_str());
-        return 1;
+        std::set<fs::path> seenSongs;
+        trainPairs = loadPairs (root / "train", seenSongs, focusGroup);
+        valPairs = loadPairs (root / "validation", seenSongs, focusGroup);
+        testPairs = loadPairs (root / "test", seenSongs, focusGroup);
+        std::printf ("%zu train | %zu validation | %zu test paired excerpts\n",
+                     trainPairs.size(), valPairs.size(), testPairs.size());
     }
-    const std::size_t nTrain = std::max<std::size_t> (1, (trainSplitSongs.size() * 85) / 100);
-    std::vector<fs::path> trainSongs (trainSplitSongs.begin(), trainSplitSongs.begin() + (std::ptrdiff_t) nTrain);
-    std::vector<fs::path> valSongs (trainSplitSongs.begin() + (std::ptrdiff_t) nTrain, trainSplitSongs.end());
+    else
+    {
+        const auto songs = listSongs (root / "train", maxSongs);
+        if (songs.size() < 4)
+        {
+            std::fprintf (stderr, "Not enough songs in %s\n", (root / "train").string().c_str());
+            return 1;
+        }
+        const auto split = songs.begin() + (std::ptrdiff_t) ((songs.size() * 85) / 100);
+        trainExcerpts = extractExcerpts ({ songs.begin(), split });
+        valCases = buildCasesFromSongs ({ split, songs.end() }, 2);
+        std::printf ("  %zu train excerpts | %zu val cases\n", trainExcerpts.size(), valCases.size());
+        if (trainExcerpts.empty() || valCases.empty()) return 1;
+    }
 
-    std::printf ("Extracting clean spectra from %zu train songs (holding out %zu val songs)...\n", trainSongs.size(),
-                 valSongs.size());
-    const auto trainExcerpts = extractExcerpts (trainSongs);
-    const auto valCases = buildCasesFromSongs (valSongs, 2);
-    std::printf ("  %zu train excerpts | %zu val cases\n", trainExcerpts.size(), valCases.size());
-    if (trainExcerpts.empty() || valCases.empty()) return 1;
+    using SongExamples = std::vector<const PairedExcerpt*>;
+    std::array<std::map<std::string_view, SongExamples>, curve::kGroups> trainingSongs;
+    for (const auto& pair : trainPairs)
+        trainingSongs[(std::size_t) pair.group][pair.song].push_back (&pair);
+
+    std::array<std::vector<SongExamples>, curve::kGroups> trainingByGroup;
+    for (std::size_t group = 0; group < trainingSongs.size(); ++group)
+        for (auto& entry : trainingSongs[group])
+            trainingByGroup[group].push_back (std::move (entry.second));
+
+    std::vector<int> availableGroups;
+    for (int group : kPairedGroups)
+        if (!trainingByGroup[(std::size_t) group].empty())
+            availableGroups.push_back (group);
 
     Rng rng{ 20261129u };
     curve::Weights w{};
@@ -569,44 +647,67 @@ int runTrainCurve (const fs::path& root, const fs::path& outHeader, int maxSongs
         for (float& v : mat)
             v = (float) rng.range (-limit, limit);
     };
-    initMat (w.w1, curve::kIn, curve::kH1);
-    initMat (w.w2, curve::kH1, curve::kH2);
-    initMat (w.w3, curve::kH2, curve::kOut);
+    if (paired)
+        w = curve::trained();
+    else
+    {
+        initMat (w.w1, curve::kIn, curve::kH1);
+        initMat (w.w2, curve::kH1, curve::kH2);
+        initMat (w.w3, curve::kH2, curve::kOut);
+    }
 
     AdamW opt{};
     Grad grad{};
     curve::Weights bestWeights = w;
-    double bestValObj = -1.0e9;
+    double bestValObj = paired ? -scorePairs (valPairs, w) : -1.0e9;
 
-    constexpr int kSteps = 12000;
+    if (paired)
+        std::printf ("  shipped curve validation error %.3f dB\n", -bestValObj);
+
+    const int steps = paired ? 2000 : 12000;
+    const int validationInterval = paired ? 25 : 500;
+    const double maxRate = focusGroup >= 0 ? 1.0e-3 : paired ? 1.0e-4 : 3.0e-3;
+    const double minRate = paired ? 1.0e-5 : 1.0e-4;
     constexpr int kBatch = 64;
     AiEngine::tuning() = baseTuning;
 
-    auto dSilu = [] (float z) noexcept
-    {
-        const float cz = std::clamp (z, -20.0f, 20.0f);
-        const float s = 1.0f / (1.0f + std::exp (-cz));
-        return s * (1.0f + cz * (1.0f - s));
-    };
+    using RowMat = Eigen::Matrix<float, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+    Eigen::MatrixXf X (curve::kIn, kBatch), Z1 (curve::kH1, kBatch), S1 (curve::kH1, kBatch), H1 (curve::kH1, kBatch);
+    Eigen::MatrixXf Z2 (curve::kH2, kBatch), S2 (curve::kH2, kBatch), H2 (curve::kH2, kBatch), Y (curve::kOut, kBatch);
+    Eigen::MatrixXf GY (curve::kOut, kBatch), dZ2 (curve::kH2, kBatch), dZ1 (curve::kH1, kBatch);
+    std::array<std::array<float, kThirdOctBands>, kBatch> batchCleanDb{};
+    std::array<std::array<float, curve::kOut>, kBatch> batchTarget{};
+    std::array<bool, kBatch> batchIsClean{};
 
-    for (int step = 1; step <= kSteps; ++step)
+    for (int step = 1; step <= steps; ++step)
     {
-        const double t = (double) (step - 1) / (double) (kSteps - 1);
-        const float lr = (float) (1.0e-4 + 0.5 * (3.0e-3 - 1.0e-4) * (1.0 + std::cos (std::numbers::pi * t)));
-
-        grad.zero();
-        double batchLoss = 0.0;
+        const double t = (double) (step - 1) / (double) (steps - 1);
+        const float lr = (float) (minRate + 0.5 * (maxRate - minRate) * (1.0 + std::cos (std::numbers::pi * t)));
 
         for (int bi = 0; bi < kBatch; ++bi)
         {
-            const auto& ex =
-                trainExcerpts[(std::size_t) (rng.uni() * (double) trainExcerpts.size()) % trainExcerpts.size()];
-            const bool isClean = rng.uni() < 0.25;
-            const int group = rng.uni() < 0.20 ? -1 : ex.group;
+            Excerpt ex{};
+            std::array<float, kThirdOctBands> damagedDb{};
+            bool isClean = false;
+            if (paired)
+            {
+                const auto groupIndex = (std::size_t) (rng.uni() * (double) availableGroups.size());
+                const auto& songs = trainingByGroup[(std::size_t) availableGroups[groupIndex]];
+                const auto& examples = songs[(std::size_t) (rng.uni() * (double) songs.size())];
+                const auto& pair = *examples[(std::size_t) (rng.uni() * (double) examples.size())];
+                ex = { pair.after.bandAbsDb, pair.group };
+                isClean = rng.uni() < 0.25;
+                damagedDb = isClean ? ex.cleanDb : pair.before.bandAbsDb;
+            }
+            else
+            {
+                ex = trainExcerpts[(std::size_t) (rng.uni() * (double) trainExcerpts.size())];
+                isClean = rng.uni() < 0.25;
+                damagedDb = ex.cleanDb;
+            }
 
-            std::array<float, kThirdOctBands> damagedDb = ex.cleanDb;
-            std::array<float, curve::kOut> target{};
-            if (!isClean)
+            const int group = !paired && rng.uni() < 0.20 ? -1 : ex.group;
+            if (!paired && !isClean)
             {
                 EqParams eq{};
                 const int nBells = 1 + (int) (rng.uni() * 3.0) % 3;
@@ -630,7 +731,11 @@ int runTrainCurve (const fs::path& root, const fs::path& outHeader, int maxSongs
                     sh.q = 0.71f;
                 }
                 damagedDb = applyEqSpectral (ex.cleanDb, eq);
+            }
 
+            std::array<float, curve::kOut> target{};
+            if (!isClean)
+            {
                 double meanCoreDiff = 0.0;
                 for (int o = 1; o <= 23; ++o)
                     meanCoreDiff += (double) (ex.cleanDb[(std::size_t) (curve::kFirstOut + o)] -
@@ -643,21 +748,51 @@ int runTrainCurve (const fs::path& root, const fs::path& outHeader, int maxSongs
             }
 
             const auto x = curve::inputs (damagedDb, group);
-            curve::Activations act{};
-            const auto y = curve::forward (w, x, &act);
+            std::copy (x.begin(), x.end(), X.col (bi).data());
+            batchCleanDb[(std::size_t) bi] = ex.cleanDb;
+            batchTarget[(std::size_t) bi] = target;
+            batchIsClean[(std::size_t) bi] = isClean;
+        }
+
+        const Eigen::Map<const RowMat> W1 (w.w1.data(), curve::kH1, curve::kIn);
+        const Eigen::Map<const Eigen::VectorXf> B1 (w.b1.data(), curve::kH1);
+        const Eigen::Map<const RowMat> W2 (w.w2.data(), curve::kH2, curve::kH1);
+        const Eigen::Map<const Eigen::VectorXf> B2 (w.b2.data(), curve::kH2);
+        const Eigen::Map<const RowMat> W3 (w.w3.data(), curve::kOut, curve::kH2);
+        const Eigen::Map<const Eigen::VectorXf> B3 (w.b3.data(), curve::kOut);
+
+        Z1.noalias() = W1 * X;
+        Z1.colwise() += B1;
+        S1.array() = 1.0f / (1.0f + (-Z1.array().max (-20.0f).min (20.0f)).exp());
+        H1.array() = Z1.array() * S1.array();
+
+        Z2.noalias() = W2 * H1;
+        Z2.colwise() += B2;
+        S2.array() = 1.0f / (1.0f + (-Z2.array().max (-20.0f).min (20.0f)).exp());
+        H2.array() = Z2.array() * S2.array();
+
+        Y.noalias() = W3 * H2;
+        Y.colwise() += B3;
+
+        double batchLoss = 0.0;
+        for (int bi = 0; bi < kBatch; ++bi)
+        {
+            const auto& cleanDb = batchCleanDb[(std::size_t) bi];
+            const auto& target = batchTarget[(std::size_t) bi];
+            const bool isClean = batchIsClean[(std::size_t) bi];
 
             std::array<float, curve::kOut> rawDb{};
             double meanCorePred = 0.0;
             for (int o = 0; o < curve::kOut; ++o)
             {
-                rawDb[(std::size_t) o] = y[(std::size_t) o] * curve::kOutScale;
+                rawDb[(std::size_t) o] = Y (o, bi) * curve::kOutScale;
                 if (o >= 1 && o <= 23) meanCorePred += rawDb[(std::size_t) o];
             }
             meanCorePred /= 23.0;
 
             float cleanCoreMean = 0.0f;
             for (std::size_t b = 5; b <= 27; ++b)
-                cleanCoreMean += ex.cleanDb[b];
+                cleanCoreMean += cleanDb[b];
             cleanCoreMean /= 23.0f;
 
             std::array<float, curve::kOut> pred{}, gPred{};
@@ -669,7 +804,7 @@ int runTrainCurve (const fs::path& root, const fs::path& outHeader, int maxSongs
             {
                 const std::size_t b = (std::size_t) (curve::kFirstOut + o);
                 const float bandW =
-                    ((b >= 5 && b <= 27) ? 1.0f : 0.4f) * (ex.cleanDb[b] < cleanCoreMean - 28.0f ? 0.15f : 1.0f);
+                    ((b >= 5 && b <= 27) ? 1.0f : 0.4f) * (cleanDb[b] < cleanCoreMean - 28.0f ? 0.15f : 1.0f);
                 const float diff = pred[(std::size_t) o] - target[(std::size_t) o];
                 const float weight = (wSample / (float) curve::kOut) * bandW;
                 batchLoss += (double) (weight * diff * diff);
@@ -694,69 +829,72 @@ int runTrainCurve (const fs::path& root, const fs::path& outHeader, int maxSongs
             const float anchorGrad = 0.5f * (float) meanCorePred / 23.0f;
             const float invCore = (float) (gCoreSum / 23.0);
 
-            std::array<float, curve::kOut> gY{};
             for (int o = 0; o < curve::kOut; ++o)
             {
                 float gRaw = gPred[(std::size_t) o];
                 if (o >= 1 && o <= 23) gRaw += anchorGrad - invCore;
-                gY[(std::size_t) o] = gRaw * curve::kOutScale;
-            }
-
-            // Backprop (SiLU hidden layers)
-            std::array<float, curve::kH2> gh2{};
-            for (int o = 0; o < curve::kOut; ++o)
-            {
-                const float gy = gY[(std::size_t) o];
-                grad.b3[(std::size_t) o] += gy;
-                const std::size_t row = (std::size_t) o * curve::kH2;
-                for (int j = 0; j < curve::kH2; ++j)
-                {
-                    grad.w3[row + (std::size_t) j] += gy * act.h2[(std::size_t) j];
-                    gh2[(std::size_t) j] += w.w3[row + (std::size_t) j] * gy;
-                }
-            }
-
-            std::array<float, curve::kH1> gh1{};
-            for (int j = 0; j < curve::kH2; ++j)
-            {
-                const float dz = gh2[(std::size_t) j] * dSilu (act.z2[(std::size_t) j]);
-                grad.b2[(std::size_t) j] += dz;
-                const std::size_t row = (std::size_t) j * curve::kH1;
-                for (int i = 0; i < curve::kH1; ++i)
-                {
-                    grad.w2[row + (std::size_t) i] += dz * act.h1[(std::size_t) i];
-                    gh1[(std::size_t) i] += w.w2[row + (std::size_t) i] * dz;
-                }
-            }
-
-            for (int j = 0; j < curve::kH1; ++j)
-            {
-                const float dz = gh1[(std::size_t) j] * dSilu (act.z1[(std::size_t) j]);
-                grad.b1[(std::size_t) j] += dz;
-                const std::size_t row = (std::size_t) j * curve::kIn;
-                for (int i = 0; i < curve::kIn; ++i)
-                    grad.w1[row + (std::size_t) i] += dz * x[(std::size_t) i];
+                GY (o, bi) = gRaw * curve::kOutScale;
             }
         }
 
         const float invB = 1.0f / (float) kBatch;
-        for (float& v : grad.w1)
-            v *= invB;
-        for (float& v : grad.b1)
-            v *= invB;
-        for (float& v : grad.w2)
-            v *= invB;
-        for (float& v : grad.b2)
-            v *= invB;
-        for (float& v : grad.w3)
-            v *= invB;
-        for (float& v : grad.b3)
-            v *= invB;
+        Eigen::Map<RowMat> gW3 (grad.w3.data(), curve::kOut, curve::kH2);
+        Eigen::Map<Eigen::VectorXf> gB3 (grad.b3.data(), curve::kOut);
+        Eigen::Map<RowMat> gW2 (grad.w2.data(), curve::kH2, curve::kH1);
+        Eigen::Map<Eigen::VectorXf> gB2 (grad.b2.data(), curve::kH2);
+        Eigen::Map<RowMat> gW1 (grad.w1.data(), curve::kH1, curve::kIn);
+        Eigen::Map<Eigen::VectorXf> gB1 (grad.b1.data(), curve::kH1);
 
-        stepAdamW (w, opt, grad, lr, 5.0e-4f);
+        gB3.noalias() = GY.rowwise().sum() * invB;
+        gW3.noalias() = GY * H2.transpose();
+        gW3 *= invB;
 
-        if (step % 500 == 0 || step == kSteps)
+        dZ2.noalias() = W3.transpose() * GY;
+        dZ2.array() *= S2.array() * (1.0f + Z2.array().max (-20.0f).min (20.0f) * (1.0f - S2.array()));
+        gB2.noalias() = dZ2.rowwise().sum() * invB;
+        gW2.noalias() = dZ2 * H1.transpose();
+        gW2 *= invB;
+
+        dZ1.noalias() = W2.transpose() * dZ2;
+        dZ1.array() *= S1.array() * (1.0f + Z1.array().max (-20.0f).min (20.0f) * (1.0f - S1.array()));
+        gB1.noalias() = dZ1.rowwise().sum() * invB;
+        gW1.noalias() = dZ1 * X.transpose();
+        gW1 *= invB;
+
+        const bool adaptSingleGroup = focusGroup >= 0;
+        if (adaptSingleGroup)
         {
+            const auto column = curve::kSpecIn + focusGroup;
+            gW1.leftCols (column).setZero();
+            gW1.rightCols (curve::kIn - column - 1).setZero();
+            gB3.setZero();
+            gW3.setZero();
+        }
+        if (adaptGroupsAndOutput || adaptSingleGroup)
+        {
+            // Preserve the learned spectral features while adapting the instrument flags.
+            gW1.leftCols (curve::kSpecIn).setZero();
+            gB1.setZero();
+            gW2.setZero();
+            gB2.setZero();
+        }
+        stepAdamW (w, opt, grad, lr, 5.0e-4f, adaptGroupsAndOutput, adaptSingleGroup);
+
+        if (step % validationInterval == 0 || step == steps)
+        {
+            if (paired)
+            {
+                const double error = scorePairs (valPairs, w);
+                const bool improved = -error > bestValObj;
+                if (improved)
+                {
+                    bestValObj = -error;
+                    bestWeights = w;
+                }
+                std::printf ("  step %5d/%d  paired val error %.3f dB%s\n", step, steps, error,
+                             improved ? " *" : "");
+                continue;
+            }
             curve::setOverride (&w);
             LearnTuning evalT = baseTuning;
             evalT.curveDeadzoneDb = 0.5f;
@@ -769,10 +907,22 @@ int runTrainCurve (const fs::path& root, const fs::path& outHeader, int maxSongs
                 bestValObj = obj;
                 bestWeights = w;
             }
-            std::printf ("  step %5d/%d  loss %.4f  val undid %+.2f dB  clean %.2f dB  obj %+.3f%s\n", step, kSteps,
+            std::printf ("  step %5d/%d  loss %.4f  val undid %+.2f dB  clean %.2f dB  obj %+.3f%s\n", step, steps,
                          batchLoss / (double) kBatch, vs.improvement(), vs.harm(), obj,
                          obj >= bestValObj - 1.0e-6 ? " *" : "");
         }
+    }
+
+    if (paired)
+    {
+        std::printf ("  selected curve validation error %.3f dB\n", -bestValObj);
+        std::printf ("\nHeld-out test split, shipped curve:\n");
+        scorePairs (testPairs, curve::trained(), true);
+        std::printf ("\nHeld-out test split, paired candidate curve:\n");
+        scorePairs (testPairs, bestWeights, true);
+        if (!writeCurveWeightsHeader (outHeader, bestWeights, trainPairs.size(), true))
+            throw std::runtime_error ("Failed to write " + outHeader.string());
+        return 0;
     }
 
     // Sweep LearnTuning on held-out valCases only (no test leakage)
@@ -819,7 +969,7 @@ int runTrainCurve (const fs::path& root, const fs::path& outHeader, int maxSongs
 
     if (!outHeader.empty())
     {
-        if (writeCurveWeightsHeader (outHeader, bestWeights, trainExcerpts.size()))
+        if (writeCurveWeightsHeader (outHeader, bestWeights, trainExcerpts.size(), false))
             std::printf ("Wrote %s\n", outHeader.string().c_str());
         else
             std::fprintf (stderr, "Failed to write %s\n", outHeader.string().c_str());
@@ -845,28 +995,52 @@ int runTrainCurve (const fs::path& root, const fs::path& outHeader, int maxSongs
 
 int main (int argc, char** argv)
 {
-    if (argc < 2)
-    {
-        std::fprintf (stderr,
-                      "usage: justeq_learn_eval <musdb18hq_root> [--tune] [--train-curve <out_header>] [--songs N]\n");
-        return 2;
-    }
-    const fs::path root = argv[1];
-    bool tune = false;
-    fs::path trainCurveOut;
+    CLI::App app{ "Train or evaluate Smart Learn", "justeq_learn_eval" };
+    std::string rootArg, trainCurveArg, focusGroupArg;
+    bool tune = false, paired = false, adaptGroupsAndOutput = false;
     int songs = 1000;
-    for (int i = 2; i < argc; ++i)
-    {
-        if (std::strcmp (argv[i], "--tune") == 0)
-            tune = true;
-        else if (std::strcmp (argv[i], "--train-curve") == 0 && i + 1 < argc)
-            trainCurveOut = argv[++i];
-        else if (std::strcmp (argv[i], "--songs") == 0 && i + 1 < argc)
-            songs = std::atoi (argv[++i]);
-    }
+    app.add_option ("dataset_root", rootArg)->required();
+    app.add_flag ("--paired", paired, "Train on instrument-labeled before/after EQ pairs");
+    app.add_flag ("--adapt-groups-and-output", adaptGroupsAndOutput,
+                  "Fine-tune the instrument inputs and output layer")->needs ("--paired");
+    app.add_option ("--fine-tune-group", focusGroupArg, "Adapt only the named instrument input")
+        ->needs ("--paired")->excludes ("--adapt-groups-and-output");
+    app.add_flag ("--tune", tune, "Tune Learn parameters before scoring");
+    app.add_option ("--train-curve", trainCurveArg, "Train and write curve weights");
+    app.add_option ("--songs", songs, "Maximum songs per split")->check (CLI::NonNegativeNumber);
+    try { app.parse (argc, app.ensure_utf8 (argv)); }
+    catch (const CLI::ParseError& e) { return app.exit (e) == 0 ? 0 : 2; }
+
+    const fs::path root { std::u8string (rootArg.begin(), rootArg.end()) };
+    const fs::path trainCurveOut { std::u8string (trainCurveArg.begin(), trainCurveArg.end()) };
 
     const LearnTuning defaults = AiEngine::tuning();
-    if (!trainCurveOut.empty()) return runTrainCurve (root, trainCurveOut, songs, defaults);
+    if (paired && (trainCurveOut.empty() || tune))
+    {
+        std::fprintf (stderr, "--paired requires --train-curve and cannot be combined with --tune\n");
+        return 2;
+    }
+    int focusGroup = -1;
+    if (!focusGroupArg.empty())
+    {
+        for (int group : kPairedGroups)
+            if (focusGroupArg == kGroupFolders[(std::size_t) group])
+                focusGroup = group;
+        if (focusGroup == -1)
+        {
+            std::fprintf (stderr, "Unknown paired EQ group: %s\n", focusGroupArg.c_str());
+            return 2;
+        }
+    }
+    if (!trainCurveOut.empty())
+    {
+        try { return runTrainCurve (root, trainCurveOut, songs, defaults, paired, adaptGroupsAndOutput, focusGroup); }
+        catch (const std::exception& error)
+        {
+            std::fprintf (stderr, "%s\n", error.what());
+            return 1;
+        }
+    }
     std::printf ("Loading test split...\n");
     const auto test = buildCases (root / "test", songs, 2);
     std::printf ("  %zu cases\n", test.size());

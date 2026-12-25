@@ -1,5 +1,7 @@
 #pragma once
 
+#include <juce_dsp/juce_dsp.h>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -71,30 +73,18 @@ public:
     }
 
 private:
-    static double besselI0 (double x)
-    {
-        double sum = 1.0, term = 1.0;
-        const double x2 = 0.25 * x * x;
-        for (int k = 1; k <= 28; ++k)
-        {
-            term *= x2 / (double) (k * k);
-            sum += term;
-            if (term < 1.0e-15 * sum) break;
-        }
-        return sum;
-    }
-
     void initCoeffs()
     {
         constexpr double beta = 10.6;
-        const double invI0 = 1.0 / besselI0 (beta);
+        const double invI0 = 1.0 / juce::dsp::SpecialFunctions::besselI0 (beta);
         const int half = kTaps / 2; // 23
         double oddSum = 0.0;
         for (int k = 0; k < kPairs; ++k)
         {
             const int m = 2 * k + 1;
             const double ratio = (double) m / (double) (half + 1);
-            const double w = besselI0 (beta * std::sqrt (std::max (0.0, 1.0 - ratio * ratio))) * invI0;
+            const double w =
+                juce::dsp::SpecialFunctions::besselI0 (beta * std::sqrt (std::max (0.0, 1.0 - ratio * ratio))) * invI0;
             const double h = (std::sin (0.5 * std::numbers::pi * (double) m) / (std::numbers::pi * (double) m)) * w;
             coeffs1x[(std::size_t) k] = h;
             oddSum += 2.0 * h;

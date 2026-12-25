@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../PluginProcessor.h"
+#include "ParameterWidgets.h"
 #include "Theme.h"
 
 #include <juce_dsp/juce_dsp.h>
@@ -96,8 +97,10 @@ private:
     juce::Point<float> lastDragPos{};
     float dragStartFreq = 1000.0f, dragStartGain = 0.0f, dragStartDyn = 0.0f;
     float dragCurrFreq = 1000.0f, dragCurrGain = 0.0f, dragCurrDyn = 0.0f;
+    WheelStepper slopeWheel;
 
     static constexpr int kMaxSpecCols = 512;
-    std::array<float, kMaxSpecCols + 1> colX{}, preY{}, postY{}, scY{}, preD{}, scD{}, smoothScratch{};
+    std::array<float, kMaxSpecCols + 1> colX{}, preY{}, postY{}, scY{}, preD{}, scD{}, smoothScratch{}, statCurveY{},
+        liveCurveY{};
 };
 } // namespace justeq::ui

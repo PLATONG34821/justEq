@@ -7,6 +7,9 @@ namespace justeq::analysis
 {
 constexpr float kMinLin = 1.0e-6f;
 
+/** Clamps `v` to `[lo, hi]`, keeping `hi` as a finite fallback when `v` is NaN. */
+inline float clampf (float v, float lo, float hi) noexcept { return std::max (lo, std::min (hi, v)); }
+
 inline float sqToDb (double meanSq)
 {
     const double v = std::isfinite (meanSq) ? std::max (1.0e-12, meanSq) : 1.0e-12;

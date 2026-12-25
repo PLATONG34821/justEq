@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Analyzer.h"
+#include "DenseLayer.h"
 
 #include <algorithm>
 #include <array>
@@ -9,20 +10,21 @@
 namespace justeq::curve
 {
 /** Smart Learn's tonal-correction curve model: a small MLP that looks at a track's 1/3-octave spectrum
-    (shape only, level removed) plus a 4-group source flag and predicts the EQ curve (dB per band)
+    (shape only, level removed) plus a source flag and predicts the EQ curve (dB per band)
     that brings it back to how professionally mixed stems sound. Trained by tools/learn_eval.cpp
     --train-curve on MUSDB18-HQ train stems that were damaged with random EQ, using a zero-mean
     spectral loss rather than an EQ-parameter loss (Nercessian, DAFx 2020).
-    Inputs: bands 2..29 (25 Hz .. 16 kHz) + 4 group flags. Outputs: bands 4..29 (50 Hz .. 16 kHz). */
-constexpr int kSpecIn = 28, kGroups = 4, kIn = kSpecIn + kGroups;
+    Inputs: bands 2..29 (25 Hz .. 16 kHz) + 10 group flags. Outputs: bands 4..29 (50 Hz .. 16 kHz). */
+constexpr int kSpecIn = 28, kGroups = 10, kIn = kSpecIn + kGroups;
 constexpr int kH1 = 96, kH2 = 64, kOut = 26;
 constexpr int kFirstIn = 2, kFirstOut = 4;
 constexpr float kInScale = 1.0f / 12.0f, kOutScale = 6.0f;
 
-struct Weights
+template <int Inputs>
+struct ModelWeights
 {
     bool valid = false;
-    std::array<float, kH1 * kIn> w1{};
+    std::array<float, kH1 * Inputs> w1{};
     std::array<float, kH1> b1{};
     std::array<float, kH2 * kH1> w2{};
     std::array<float, kH2> b2{};
@@ -30,15 +32,29 @@ struct Weights
     std::array<float, kOut> b3{};
 };
 
+using Weights = ModelWeights<kIn>;
+
+constexpr Weights expandLegacyWeights (const ModelWeights<kSpecIn + 4>& legacy)
+{
+    Weights out{ legacy.valid, {}, legacy.b1, legacy.w2, legacy.b2, legacy.w3, legacy.b3 };
+    for (int row = 0; row < kH1; ++row)
+    {
+        constexpr int oldIn = kSpecIn + 4;
+        std::copy_n (legacy.w1.begin() + row * oldIn, oldIn, out.w1.begin() + row * kIn);
+        std::fill_n (out.w1.begin() + row * kIn + oldIn, kIn - oldIn, legacy.w1[row * oldIn + oldIn - 1]);
+    }
+    return out;
+}
+
 inline int groupForClass (int cls) noexcept
 {
     if (cls < 0) return -1;
     return cls <= 2 ? cls : 3;
 }
 
-inline float silu (float z) noexcept { return z / (1.0f + std::exp (-std::clamp (z, -20.0f, 20.0f))); }
+inline float silu (float z) noexcept { return justeq::silu (z); }
 
-/** Level-free model input from absolute band energies (dBFS) and optional group (0..3, -1 = none). */
+/** Level-free model input from absolute band energies (dBFS) and optional group (0..9, -1 = none). */
 inline std::array<float, kIn> inputs (const std::array<float, kThirdOctBands>& absDb, int group = -1)
 {
     float mean = 0.0f;
@@ -60,49 +76,7 @@ struct Activations
 };
 
 /** Forward pass; `act` (optional) receives pre-activations and SiLU activations for training. */
-inline std::array<float, kOut> forward (const Weights& w, const std::array<float, kIn>& x, Activations* act = nullptr)
-{
-    std::array<float, kH1> z1{}, h1{};
-    for (int j = 0; j < kH1; ++j)
-    {
-        float acc = w.b1[(std::size_t) j];
-        const std::size_t row = (std::size_t) j * kIn;
-        for (int i = 0; i < kIn; ++i)
-            acc += w.w1[row + (std::size_t) i] * x[(std::size_t) i];
-        z1[(std::size_t) j] = acc;
-        h1[(std::size_t) j] = silu (acc);
-    }
-
-    std::array<float, kH2> z2{}, h2{};
-    for (int j = 0; j < kH2; ++j)
-    {
-        float acc = w.b2[(std::size_t) j];
-        const std::size_t row = (std::size_t) j * kH1;
-        for (int i = 0; i < kH1; ++i)
-            acc += w.w2[row + (std::size_t) i] * h1[(std::size_t) i];
-        z2[(std::size_t) j] = acc;
-        h2[(std::size_t) j] = silu (acc);
-    }
-
-    std::array<float, kOut> y{};
-    for (int o = 0; o < kOut; ++o)
-    {
-        float acc = w.b3[(std::size_t) o];
-        const std::size_t row = (std::size_t) o * kH2;
-        for (int j = 0; j < kH2; ++j)
-            acc += w.w3[row + (std::size_t) j] * h2[(std::size_t) j];
-        y[(std::size_t) o] = acc;
-    }
-
-    if (act != nullptr)
-    {
-        act->z1 = z1;
-        act->h1 = h1;
-        act->z2 = z2;
-        act->h2 = h2;
-    }
-    return y;
-}
+std::array<float, kOut> forward (const Weights& w, const std::array<float, kIn>& x, Activations* act = nullptr);
 
 const Weights& trained();
 void setOverride (const Weights* w);

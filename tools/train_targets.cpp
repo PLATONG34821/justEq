@@ -6,17 +6,20 @@
 //   justeq_targets <musdb18hq_root> <slakh_features.csv> <out_header>
 #include "../src/core/Analyzer.h"
 
+#include "WavReader.h"
+
+#include <CLI/CLI.hpp>
+#include <csv.hpp>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
-#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -34,92 +37,7 @@ struct Stereo
 
 bool readWav (const fs::path& path, Stereo& out)
 {
-    std::ifstream in (path, std::ios::binary);
-    if (!in) return false;
-    char riff[12];
-    if (!in.read (riff, 12) || std::memcmp (riff, "RIFF", 4) != 0 || std::memcmp (riff + 8, "WAVE", 4) != 0)
-        return false;
-
-    uint16_t audioFmt = 0, channels = 0, bits = 0;
-    uint32_t sr = 0;
-    std::vector<char> data;
-    while (in)
-    {
-        char id[4];
-        uint32_t sz = 0;
-        if (!in.read (id, 4) || !in.read (reinterpret_cast<char*> (&sz), 4)) break;
-        if (std::memcmp (id, "fmt ", 4) == 0)
-        {
-            if (sz < 16 || sz > 65536u) return false;
-            std::vector<char> fmt (sz);
-            if (!in.read (fmt.data(), (std::streamsize) sz)) return false;
-            if ((sz & 1u) != 0 && !in.seekg (1, std::ios::cur)) return false;
-            std::memcpy (&audioFmt, fmt.data() + 0, 2);
-            std::memcpy (&channels, fmt.data() + 2, 2);
-            std::memcpy (&sr, fmt.data() + 4, 4);
-            std::memcpy (&bits, fmt.data() + 14, 2);
-            if (audioFmt == 0xfffe && sz >= 26) std::memcpy (&audioFmt, fmt.data() + 24, 2);
-        }
-        else if (std::memcmp (id, "data", 4) == 0)
-        {
-            constexpr uint32_t kMaxDataBytes = 512u * 1024u * 1024u;
-            if (sz == 0 || sz > kMaxDataBytes) return false;
-            data.resize (sz);
-            if (!in.read (data.data(), (std::streamsize) sz)) return false;
-            if ((sz & 1u) != 0 && !in.seekg (1, std::ios::cur)) return false;
-        }
-        else
-        {
-            if (!in.seekg ((std::streamoff) ((std::uint64_t) sz + (sz & 1u)), std::ios::cur)) break;
-        }
-    }
-    const bool validFmt = (audioFmt == 1 && (bits == 16 || bits == 24 || bits == 32)) || (audioFmt == 3 && bits == 32);
-    if (!validFmt || sr < 8000u || sr > 384000u || channels == 0 || channels > 16 || data.empty()) return false;
-    const std::size_t bps = bits / 8;
-    const std::size_t frameBytes = bps * channels;
-    if (frameBytes == 0) return false;
-    const std::size_t frames = data.size() / frameBytes;
-
-    out.sampleRate = (double) sr;
-    out.left.resize (frames);
-    out.right.resize (frames);
-    const auto* p = reinterpret_cast<const uint8_t*> (data.data());
-
-    auto sampleAt = [&] (const uint8_t* s) -> float
-    {
-        if (audioFmt == 3 && bits == 32)
-        {
-            float v;
-            std::memcpy (&v, s, 4);
-            return v;
-        }
-        if (audioFmt == 1 && bits == 16)
-        {
-            int16_t v;
-            std::memcpy (&v, s, 2);
-            return (float) v / 32768.0f;
-        }
-        if (audioFmt == 1 && bits == 24)
-        {
-            int32_t v = (int32_t) s[0] | ((int32_t) s[1] << 8) | ((int32_t) (int8_t) s[2] << 16);
-            return (float) v / 8388608.0f;
-        }
-        if (audioFmt == 1 && bits == 32)
-        {
-            int32_t v;
-            std::memcpy (&v, s, 4);
-            return (float) v / 2147483648.0f;
-        }
-        return 0.0f;
-    };
-
-    for (std::size_t i = 0; i < frames; ++i)
-    {
-        const uint8_t* f = p + i * frameBytes;
-        out.left[i] = sampleAt (f);
-        out.right[i] = channels > 1 ? sampleAt (f + bps) : out.left[i];
-    }
-    return true;
+    return tools::readWavFile (path, out.sampleRate, out.left, out.right);
 }
 
 float pct (std::vector<float>& v, float p)
@@ -136,14 +54,17 @@ float pct (std::vector<float>& v, float p)
 
 int main (int argc, char** argv)
 {
-    if (argc < 4)
-    {
-        std::fprintf (stderr, "usage: justeq_targets <musdb18hq_root> <slakh_features.csv> <out_header>\n");
-        return 2;
-    }
-    const fs::path musdbRoot = argv[1];
-    const fs::path slakhCsv = argv[2];
-    const fs::path outHeader = argv[3];
+    CLI::App app{ "Generate EQ target curves", "justeq_targets" };
+    std::string root, csvPath, outArg;
+    app.add_option ("musdb18hq_root", root)->required();
+    app.add_option ("slakh_features.csv", csvPath)->required();
+    app.add_option ("out_header", outArg)->required();
+    try { app.parse (argc, app.ensure_utf8 (argv)); }
+    catch (const CLI::ParseError& e) { return app.exit (e) == 0 ? 0 : 2; }
+
+    const fs::path musdbRoot { std::u8string (root.begin(), root.end()) };
+    const fs::path slakhCsv { std::u8string (csvPath.begin(), csvPath.end()) };
+    const fs::path outHeader { std::u8string (outArg.begin(), outArg.end()) };
 
     constexpr int kClasses = 9;
     const char* classNames[kClasses]{ "Vocal", "Drums", "Bass", "Bus", "Guitar", "Keys", "Synth", "Strings", "Horns" };
@@ -199,29 +120,17 @@ int main (int argc, char** argv)
     std::array<std::array<std::vector<float>, 8>, kClasses> octDist;
     if (std::ifstream in (slakhCsv); in)
     {
-        std::string line;
-        std::getline (in, line); // header
+        csv::CSVReader reader (in, csv::CSVFormat{});
         int slakhRows = 0;
-        while (std::getline (in, line))
+        for (const auto& row : reader)
         {
-            const auto q1 = line.find ('"');
-            if (q1 == std::string::npos) continue;
-            const auto q2 = line.find ('"', q1 + 1);
-            if (q2 == std::string::npos) continue;
-            if (line.substr (0, q1 - 1) != "train") continue;
-            std::stringstream rest (line.substr (q2 + 2));
-            std::string tok;
-            std::getline (rest, tok, ','); // stem
-            std::getline (rest, tok, ',');
-            const int label = std::stoi (tok);
-            if (label < 4 || label >= kClasses) continue;
-            std::getline (rest, tok, ','); // window_s
-            float f[26]{};
-            for (int i = 0; i < 26; ++i)
-            {
-                std::getline (rest, tok, ',');
-                f[i] = std::stof (tok);
-            }
+            if (row.size() != 31 || row[0].get_sv() != "train") continue;
+            int label = -1;
+            if (!row[3].try_get (label) || label < 4 || label >= kClasses) continue;
+
+            std::array<float, 26> f{};
+            std::size_t column = 5;
+            if (!std::all_of (f.begin(), f.end(), [&] (float& x) { return row[column++].try_get (x); })) continue;
             // Band shape f14..f21 normalized around bands 1..6 (160..5000 Hz)
             float core = 0.0f;
             for (int k = 1; k <= 6; ++k)

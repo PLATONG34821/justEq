@@ -7,7 +7,7 @@ Run the automated host checks first—they cover format parity, PDC nulls, live 
 ```sh
 JUSTEQ_DATA_DIR=/tmp/justeq-test ./build/justeq_host_test_artefacts/Release/justeq_host_test --vst3 build/justEq_artefacts/Release/VST3/justEq.vst3
 JUSTEQ_DATA_DIR=/tmp/justeq-test ./build/justeq_daw_test_artefacts/Release/justeq_daw_test --vst3 build/justEq_artefacts/Release/VST3/justEq.vst3
-JUSTEQ_DATA_DIR=/tmp/justeq-test python3 tools/waveform_check.py build/justeq_daw_test_artefacts/Release/justeq_daw_test
+JUSTEQ_DATA_DIR=/tmp/justeq-test uv run tools/waveform_check.py build/justeq_daw_test_artefacts/Release/justeq_daw_test
 ```
 
 - On macOS, omit `--vst3` to test both installed `justEq.vst3` and `justEq.component` (AU).

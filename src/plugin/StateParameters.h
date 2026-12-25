@@ -2,7 +2,6 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <cmath>
-#include <cstdlib>
 #include <map>
 #include <set>
 
@@ -21,10 +20,10 @@ inline bool parseFiniteFloat (const juce::var& v, float& out)
     {
         const auto s = v.toString().trim();
         if (s.isEmpty()) return false;
-        const char* raw = s.toRawUTF8();
-        char* end = nullptr;
-        const double d = std::strtod (raw, &end);
-        if (end == raw || end == nullptr || *end != '\0' || !std::isfinite (d)) return false;
+        const auto start = s.getCharPointer();
+        auto ptr = start;
+        const double d = juce::CharacterFunctions::readDoubleValue (ptr);
+        if (ptr == start || !ptr.isEmpty() || !std::isfinite (d)) return false;
         out = static_cast<float> (d);
         return std::isfinite (out);
     }

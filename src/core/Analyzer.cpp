@@ -1,50 +1,16 @@
 #include "AnalysisMath.h"
 #include "Analyzer.h"
+#include "Fft.h"
 
 #include <algorithm>
 #include <cmath>
 #include <complex>
 #include <numbers>
+#include <numeric>
 
 namespace justeq
 {
-namespace
-{
 using namespace analysis;
-
-void fftRadix2 (std::vector<std::complex<double>>& a)
-{
-    const std::size_t n = a.size();
-    for (std::size_t i = 1, j = 0; i < n; ++i)
-    {
-        std::size_t bit = n >> 1;
-        for (; j & bit; bit >>= 1)
-            j ^= bit;
-        j ^= bit;
-        if (i < j) std::swap (a[i], a[j]);
-    }
-    for (std::size_t len = 2; len <= n; len <<= 1)
-    {
-        const double ang = -2.0 * std::numbers::pi / (double) len;
-        const std::complex<double> wlen (std::cos (ang), std::sin (ang));
-        for (std::size_t i = 0; i < n; i += len)
-        {
-            std::complex<double> w (1.0, 0.0);
-            const std::size_t half = len >> 1;
-            for (std::size_t j = 0; j < half; ++j)
-            {
-                const auto u = a[i + j];
-                const auto v = a[i + j + half] * w;
-                a[i + j] = u + v;
-                a[i + j + half] = u - v;
-                w *= wlen;
-            }
-        }
-    }
-}
-} // namespace
-
-
 
 SpectralProfile analyzeSpectrum (const float* left, const float* right, std::size_t numSamples, double sampleRate,
                                  const std::atomic<bool>* shouldStop)
@@ -60,14 +26,14 @@ SpectralProfile analyzeSpectrum (const float* left, const float* right, std::siz
     constexpr std::size_t kBins = kN / 2;
     if (left == nullptr || numSamples < kN) return out;
 
-    std::vector<double> win (kN);
-    double winNorm = 0.0;
-    for (std::size_t i = 0; i < kN; ++i)
+    static const auto window = []
     {
-        win[i] = 0.5 * (1.0 - std::cos (2.0 * std::numbers::pi * (double) i / (double) kN));
-        winNorm += win[i] * win[i];
-    }
-    const double scale = 2.0 / (winNorm * (double) kN); // Parseval power scale for one-sided spectrum
+        std::array<double, kN> win{};
+        for (std::size_t i = 0; i < kN; ++i)
+            win[i] = 0.5 * (1.0 - std::cos (2.0 * std::numbers::pi * (double) i / (double) kN));
+        return win;
+    }();
+    static const double scale = 2.0 / (std::inner_product (window.begin(), window.end(), window.begin(), 0.0) * kN);
 
     const double binHz = sr / (double) kN;
     const double nyquist = 0.495 * sr;
@@ -92,7 +58,9 @@ SpectralProfile analyzeSpectrum (const float* left, const float* right, std::siz
 
     std::vector<double> avgBinPower (kBins, 0.0);
     std::array<std::vector<float>, kThirdOctBands> frameBandDb;
-    std::vector<std::complex<double>> buf (kN);
+    thread_local RealFft fft (kN);
+    std::vector<double> frame (kN);
+    std::vector<std::complex<double>> buf (kBins);
     int activeFrames = 0;
 
     for (std::size_t pos = 0; pos + kN <= numSamples; pos += kHop)
@@ -106,12 +74,12 @@ SpectralProfile analyzeSpectrum (const float* left, const float* right, std::siz
             const double r = right != nullptr ? (std::isfinite (right[pos + i]) ? (double) right[pos + i] : 0.0) : l;
             const double m = 0.5 * (l + r);
             frameSq += m * m;
-            buf[i] = { m * win[i], 0.0 };
+            frame[i] = m * window[i];
         }
         frameSq /= (double) kN;
         if (sqToDb (frameSq) < -58.0f) continue;
 
-        fftRadix2 (buf);
+        fft.fft (frame.data(), buf.data());
         ++activeFrames;
 
         for (std::size_t k = 1; k < kBins; ++k)

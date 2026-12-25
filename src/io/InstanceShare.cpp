@@ -36,65 +36,15 @@ void storeRelaxed (T& v, T x)
     std::atomic_ref<T> (v).store (x, std::memory_order_relaxed);
 }
 
-std::size_t utf8TruncatedLen (const char* s, std::size_t maxBytes)
-{
-    if (s == nullptr || maxBytes == 0) return 0;
-    const std::size_t raw = std::strlen (s);
-    if (raw <= maxBytes) return raw;
-    std::size_t len = maxBytes;
-    while (len > 0 && (static_cast<unsigned char> (s[len]) & 0xC0u) == 0x80u)
-        --len;
-    return len;
-}
-
 juce::String sanitizeUtf8 (const char* raw, std::size_t maxBytes)
 {
-    std::string out;
-    out.reserve (maxBytes);
-    for (std::size_t i = 0; i < maxBytes && raw[i] != '\0';)
-    {
-        const unsigned char b0 = static_cast<unsigned char> (raw[i]);
-        if (b0 < 0x80u)
-        {
-            out.push_back (static_cast<char> (b0));
-            ++i;
-            continue;
-        }
-        std::size_t seqLen = 0;
-        if ((b0 & 0xE0u) == 0xC0u && b0 >= 0xC2u)
-            seqLen = 2;
-        else if ((b0 & 0xF0u) == 0xE0u)
-            seqLen = 3;
-        else if ((b0 & 0xF8u) == 0xF0u && b0 <= 0xF4u)
-            seqLen = 4;
-
-        bool valid = seqLen >= 2 && (i + seqLen) <= maxBytes;
-        for (std::size_t k = 1; valid && k < seqLen; ++k)
-            if ((static_cast<unsigned char> (raw[i + k]) & 0xC0u) != 0x80u) valid = false;
-
-        if (valid && seqLen == 3)
-        {
-            const unsigned char b1 = static_cast<unsigned char> (raw[i + 1]);
-            if ((b0 == 0xE0u && b1 < 0xA0u) || (b0 == 0xEDu && b1 >= 0xA0u)) valid = false;
-        }
-        else if (valid && seqLen == 4)
-        {
-            const unsigned char b1 = static_cast<unsigned char> (raw[i + 1]);
-            if ((b0 == 0xF0u && b1 < 0x90u) || (b0 == 0xF4u && b1 > 0x8Fu)) valid = false;
-        }
-
-        if (valid)
-        {
-            out.append (raw + i, seqLen);
-            i += seqLen;
-        }
-        else
-        {
-            out.push_back ('?');
-            ++i;
-        }
-    }
-    return juce::String::fromUTF8 (out.data(), (int) out.size());
+    const auto* end = std::find (raw, raw + maxBytes, '\0');
+    const int len = static_cast<int> (end - raw);
+    if (juce::CharPointer_UTF8::isValidString (raw, len)) return juce::String::fromUTF8 (raw, len);
+    std::string safe ((std::size_t) len, '?');
+    for (int i = 0; i < len; ++i)
+        if (static_cast<unsigned char> (raw[i]) < 0x80u) safe[(std::size_t) i] = raw[i];
+    return juce::String::fromUTF8 (safe.data(), len);
 }
 } // namespace
 
@@ -102,9 +52,7 @@ void InstanceShare::writeSlotPayload (Slot& slot, const juce::String& name,
                                       const std::array<float, kBands>& bandDb, bool active, std::int64_t nowMs)
 {
     std::uint32_t words[kNameWords]{};
-    const auto utf8 = name.toRawUTF8();
-    const auto copyBytes = utf8TruncatedLen (utf8, sizeof (words) - 1);
-    if (copyBytes > 0) std::memcpy (words, utf8, copyBytes);
+    name.copyToUTF8 (reinterpret_cast<char*> (words), sizeof (words));
     for (int w = 0; w < kNameWords; ++w)
         storeRelaxed (slot.nameWords[w], words[w]);
     for (int b = 0; b < kBands; ++b)
@@ -124,6 +72,7 @@ InstanceShare::InstanceShare (juce::File file)
     if (!file.getParentDirectory().createDirectory()) return;
 
 #if defined(_WIN32)
+    // Keep the mutex name used by older instances sharing this on-disk layout.
     std::uint64_t pathHash = 14695981039346656037ull;
     const auto utf8Path = file.getFullPathName().toStdString();
     for (unsigned char ch : utf8Path)
@@ -132,22 +81,18 @@ InstanceShare::InstanceShare (juce::File file)
         pathHash *= 1099511628211ull;
     }
     const auto mutexName = juce::String::formatted ("Local\\justEqInstanceShareInit_%016llx",
-                                                    (unsigned long long) pathHash);
+                                                    static_cast<unsigned long long> (pathHash));
     HANDLE initMutex = ::CreateMutexW (nullptr, FALSE, mutexName.toWideCharPointer());
     if (initMutex == nullptr) return;
-    struct MutexGuard
-    {
-        HANDLE h;
-        bool locked = false;
-        ~MutexGuard()
-        {
-            if (locked) ::ReleaseMutex (h);
-            ::CloseHandle (h);
-        }
-    } mGuard{ initMutex };
+    bool locked = false;
+    const juce::ScopeGuard mGuard{ [initMutex, &locked]
+                                   {
+                                       if (locked) ::ReleaseMutex (initMutex);
+                                       ::CloseHandle (initMutex);
+                                   } };
     const DWORD wait = ::WaitForSingleObject (initMutex, 2000);
     if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) return;
-    mGuard.locked = true;
+    locked = true;
 
     HANDLE fh = ::CreateFileW (file.getFullPathName().toWideCharPointer(), GENERIC_READ | GENERIC_WRITE,
                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS,
@@ -168,18 +113,14 @@ InstanceShare::InstanceShare (juce::File file)
     if (file.isSymbolicLink()) return;
     const int fd = ::open (file.getFullPathName().toRawUTF8(), O_RDWR | O_CREAT | O_NOFOLLOW, 0600);
     if (fd < 0) return;
-    struct FdGuard
-    {
-        int d;
-        bool locked = false;
-        ~FdGuard()
-        {
-            if (locked) ::flock (d, LOCK_UN);
-            ::close (d);
-        }
-    } fdGuard{ fd };
+    bool locked = false;
+    const juce::ScopeGuard fdGuard{ [fd, &locked]
+                                    {
+                                        if (locked) ::flock (fd, LOCK_UN);
+                                        ::close (fd);
+                                    } };
     if (::flock (fd, LOCK_EX) != 0) return;
-    fdGuard.locked = true;
+    locked = true;
     struct stat st{};
     if (::fstat (fd, &st) != 0 || !S_ISREG (st.st_mode) || st.st_uid != ::geteuid()) return;
     if (st.st_size < (off_t) needed && ::ftruncate (fd, (off_t) needed) != 0) return;
@@ -207,9 +148,11 @@ InstanceShare::InstanceShare (juce::File file)
         return;
     }
 
-    juce::Random rng;
+    auto& rng = juce::Random::getSystemRandom();
+    const auto mix = static_cast<std::uint64_t> (reinterpret_cast<std::uintptr_t> (this)) ^
+                     (static_cast<std::uint64_t> (juce::Time::getHighResolutionTicks()) << 13);
     while (selfId == 0)
-        selfId = (std::uint32_t) rng.nextInt64();
+        selfId = static_cast<std::uint32_t> (static_cast<std::uint64_t> (rng.nextInt64()) ^ mix);
 }
 
 InstanceShare::~InstanceShare()
@@ -222,10 +165,12 @@ InstanceShare::~InstanceShare()
         auto seqVal = seq.load (std::memory_order_acquire);
         if ((seqVal & 1u) == 0u && seq.compare_exchange_strong (seqVal, seqVal + 1u))
         {
+            const std::uint32_t lockedSeq = seqVal + 1u;
             auto expected = selfId;
             if (std::atomic_ref<std::uint32_t> (slot.id).compare_exchange_strong (expected, 0u))
                 storeRelaxed (slot.heartbeatMs, (std::int64_t) 0);
-            seq.store (seqVal + 2u, std::memory_order_release);
+            auto curSeq = lockedSeq;
+            (void) seq.compare_exchange_strong (curSeq, lockedSeq + 1u, std::memory_order_release);
         }
     }
 }
@@ -276,10 +221,12 @@ int InstanceShare::claimAndPublish (const juce::String& name, const std::array<f
         {
             storeRelaxed (slot.id, selfId);
             writeSlotPayload (slot, name, bandDb, active, nowMs);
-            seq.store (lockedSeq + 1u, std::memory_order_release);
-            return i;
+            auto curSeq = lockedSeq;
+            if (seq.compare_exchange_strong (curSeq, lockedSeq + 1u, std::memory_order_release)) return i;
+            continue; // another process recovered this slot while we were preempted
         }
-        seq.store (lockedSeq + 1u, std::memory_order_release);
+        auto curSeq = lockedSeq;
+        (void) seq.compare_exchange_strong (curSeq, lockedSeq + 1u, std::memory_order_release);
     }
     return -1;
 }
@@ -302,10 +249,14 @@ void InstanceShare::publish (const juce::String& name, const std::array<float, k
             if (loadRelaxed (slot.id) == selfId)
             {
                 writeSlotPayload (slot, name, bandDb, active, nowMs);
-                seq.store (lockedSeq + 1u, std::memory_order_release);
-                return;
+                auto curSeq = lockedSeq;
+                if (seq.compare_exchange_strong (curSeq, lockedSeq + 1u, std::memory_order_release)) return;
             }
-            seq.store (lockedSeq + 1u, std::memory_order_release);
+            else
+            {
+                auto curSeq = lockedSeq;
+                (void) seq.compare_exchange_strong (curSeq, lockedSeq + 1u, std::memory_order_release);
+            }
         }
         s = -1;
     }

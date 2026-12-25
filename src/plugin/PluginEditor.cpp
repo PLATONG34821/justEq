@@ -11,20 +11,6 @@ namespace
 {
 constexpr int windowW = 940, windowH = 580, margin = 28;
 
-juce::Font wordmarkLight() { return font (Weight::Light, 23.0f, 0.01f); }
-juce::Font wordmarkBold() { return font (Weight::SemiBold, 23.0f, 0.01f); }
-int wordmarkWidth()
-{
-    return (int) std::ceil (juce::GlyphArrangement::getStringWidth (wordmarkLight(), "just") +
-                            juce::GlyphArrangement::getStringWidth (wordmarkBold(), "Eq"));
-}
-
-const juce::String& dot()
-{
-    static const auto s = juce::String::fromUTF8 ("  \xc2\xb7  ");
-    return s;
-}
-
 juce::String fmtDb1 (float v) { return juce::String (v, 1) + " dB"; }
 juce::String fmtSignedDb (float v) { return (v > 0.05f ? "+" : "") + juce::String (v, 1) + " dB"; }
 juce::String fmtHz (float v)
@@ -108,6 +94,8 @@ justEqEditor::justEqEditor (justEqProcessor& p) : AudioProcessorEditor (&p), pro
         warning = {};
         warningButton.setVisible (false);
         ensureValidSelection();
+        resized();
+        repaint (readoutArea);
         refreshControls();
     };
 
@@ -117,6 +105,8 @@ justEqEditor::justEqEditor (justEqProcessor& p) : AudioProcessorEditor (&p), pro
     {
         const auto v = proc.newerVersion();
         justeq::UpdateCheck::dismiss (v);
+        lastCheckedUpdateVersion = v;
+        cachedUpdateDismissed = true;
         justeq::UpdateCheck::releasePage().launchInDefaultBrowser();
         updateButton.setVisible (false);
         resized();
@@ -577,9 +567,7 @@ void justEqEditor::resized()
 
     // 1. Top bar
     auto top = r.removeFromTop (40);
-    topRow = top;
-    wordmarkArea =
-        juce::Rectangle<int> (wordmarkWidth() + 4, top.getHeight()).withCentre ({ getWidth() / 2, top.getCentreY() });
+    wordmarkArea = wordmarkBounds ("Eq", top, getWidth() / 2);
 
     bypassButton.setBounds (top.removeFromRight (40).withSizeKeepingCentre (40, 40));
     top.removeFromRight (8);
@@ -830,7 +818,12 @@ void justEqEditor::timerCallback()
     }
 
     const auto newer = proc.newerVersion();
-    const bool showUpdate = warning.text.isEmpty() && newer.isNotEmpty() && !justeq::UpdateCheck::wasDismissed (newer);
+    if (newer != lastCheckedUpdateVersion)
+    {
+        lastCheckedUpdateVersion = newer;
+        cachedUpdateDismissed = newer.isNotEmpty() && justeq::UpdateCheck::wasDismissed (newer);
+    }
+    const bool showUpdate = warning.text.isEmpty() && newer.isNotEmpty() && !cachedUpdateDismissed;
     if (showUpdate != updateButton.isVisible())
     {
         updateButton.setButtonText ("justEq " + newer + " is out");
@@ -848,35 +841,13 @@ void justEqEditor::paint (juce::Graphics& g)
 {
     paintBackground (g, getLocalBounds());
 
-    // Wordmark ("justEq")
-    const int baseline = baselineFor (wordmarkBold(), topRow);
-    const int wx = wordmarkArea.getX() + 2;
-    g.setColour (Palette::text.withAlpha (0.88f));
-    g.setFont (wordmarkLight());
-    g.drawSingleLineText ("just", wx, baseline);
-    g.setFont (wordmarkBold());
-    g.drawSingleLineText (
-        "Eq", wx + juce::roundToInt (juce::GlyphArrangement::getStringWidth (wordmarkLight(), "just")), baseline);
+    paintWordmark (g, "Eq", wordmarkArea);
+    paintTabsBox (g, tabsBox);
 
-    // Pill container behind tabs
-    {
-        const auto pill = tabsBox.toFloat().reduced (0.5f);
-        g.setColour (juce::Colours::black.withAlpha (0.24f));
-        g.fillRoundedRectangle (pill, pill.getHeight() * 0.5f);
-        g.setColour (Palette::panelBorder.withMultipliedAlpha (1.6f));
-        g.drawRoundedRectangle (pill, pill.getHeight() * 0.5f, 1.0f);
-    }
-
-    // Bottom glass card
-    {
-        const auto card = cardArea.toFloat();
-        g.setColour (Palette::panelFill);
-        g.fillRoundedRectangle (card, 12.0f);
-        g.setColour (Palette::panelBorder);
-        g.drawRoundedRectangle (card.reduced (0.5f), 12.0f, 1.0f);
-        g.setColour (Palette::hairline);
-        g.drawHorizontalLine (cardDividerY, card.getX() + 1.0f, card.getRight() - 1.0f);
-    }
+    // The page's card, with a hairline under its header.
+    paintPanel (g, cardArea);
+    g.setColour (Palette::hairline);
+    g.drawHorizontalLine (cardDividerY, (float) cardArea.getX() + 1.0f, (float) cardArea.getRight() - 1.0f);
 
     // Readout strip: INPUT / OUTPUT LUFS, PHASE, AUTO-GAIN, SC status
     {

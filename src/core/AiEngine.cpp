@@ -1,8 +1,14 @@
 #include "AiEngine.h"
+#include "DenseLayer.h"
 #include "CurveModel.h"
 #include "CurveModelWeights.h"
 #include "ModelWeights.h"
 #include "TargetCurves.h"
+
+#include <ceres/cost_function.h>
+#include <ceres/problem.h>
+#include <ceres/solver.h>
+#include <Eigen/Core>
 
 #include <algorithm>
 #include <atomic>
@@ -18,6 +24,21 @@ namespace
 std::atomic<const Weights*> overrideWeights{ nullptr };
 }
 
+std::array<float, kOut> forward (const Weights& w, const std::array<float, kIn>& x, Activations* act)
+{
+    const auto z1 = denseLayer (x, w.w1, w.b1);
+    auto h1 = z1;
+    for (auto& value : h1)
+        value = silu (value);
+    const auto z2 = denseLayer (h1, w.w2, w.b2);
+    auto h2 = z2;
+    for (auto& value : h2)
+        value = silu (value);
+    if (act != nullptr)
+        *act = { z1, h1, z2, h2 };
+    return denseLayer (h2, w.w3, w.b3);
+}
+
 const Weights& trained() { return kTrainedWeights; }
 void setOverride (const Weights* w) { overrideWeights.store (w, std::memory_order_release); }
 const Weights& active()
@@ -31,9 +52,6 @@ namespace justeq
 {
 namespace
 {
-inline float clampf (float v, float lo, float hi) noexcept { return v < lo ? lo : (v > hi ? hi : v); }
-inline float silu (float x) noexcept { return x / (1.0f + std::exp (-clampf (x, -20.0f, 20.0f))); }
-
 std::string fmtHz (float hz)
 {
     char buf[32];
@@ -169,138 +187,95 @@ void refineBandsLevenbergMarquardt (std::array<BandParams, kMaxBands>& bands, in
     const int nv = (int) vars.size();
     if (nv == 0) return;
 
-    auto getVar = [&] (const Var& v)
+    auto encode = [&] (const Var& v)
     {
         const auto& b = bands[(std::size_t) v.band];
-        return v.what == 0 ? std::log2 (b.freqHz) : (v.what == 1 ? b.gainDb : std::log2 (b.q));
+        return v.what == 0 ? std::log2 (double (b.freqHz))
+                           : v.what == 1 ? double (b.gainDb) : std::log2 (double (b.q));
     };
-    auto setVar = [&] (const Var& v, float x)
+    auto setVar = [] (BandParams& b, int what, double value)
     {
-        auto& b = bands[(std::size_t) v.band];
-        if (v.what == 0)
+        if (what == 0) b.freqHz = (float) std::exp2 (value);
+        else if (what == 1) b.gainDb = (float) value;
+        else b.q = (float) std::exp2 (value);
+    };
+    auto apply = [&] (const double* x)
+    {
+        for (int j = 0; j < nv; ++j)
         {
-            const bool shelf = b.shape == BandShape::LowShelf || b.shape == BandShape::HighShelf;
-            b.freqHz =
-                std::exp2 (clampf (x, std::log2 (shelf ? 40.0f : 30.0f), std::log2 (shelf ? 14000.0f : 16000.0f)));
+            const auto& v = vars[(std::size_t) j];
+            setVar (bands[(std::size_t) v.band], v.what, x[j]);
         }
-        else if (v.what == 1)
-            b.gainDb = clampf (x, -maxCutDb, maxBoostDb);
-        else
-            b.q = std::exp2 (clampf (x, std::log2 (0.35f), std::log2 (4.0f)));
     };
-    auto residuals = [&] (std::array<float, kThirdOctBands>& r)
+    auto evaluate = [&] (const double* x, double* errors, double* jacobian)
     {
+        apply (x);
         const auto resp = evalBandsAtThirdOct (bands, includeDyn);
-        float cost = 0.0f;
         for (std::size_t b = lo; b <= hi; ++b)
+            errors[b - lo] = weight[b] * (resp[b] - target[b]);
+        if (jacobian == nullptr) return true;
+
+        // Responses add in dB, so only the changed band contributes to a derivative.
+        for (int j = 0; j < nv; ++j)
         {
-            r[b] = weight[b] * (resp[b] - target[b]);
-            cost += r[b] * r[b];
+            const auto& v = vars[(std::size_t) j];
+            auto lower = bands[(std::size_t) v.band], upper = lower;
+            const double step = v.what == 1 ? 0.025 : 0.005;
+            setVar (lower, v.what, x[j] - step);
+            setVar (upper, v.what, x[j] + step);
+            const float dyn = includeDyn ? 0.45f * upper.dynRangeDb : 0.0f;
+            auto response = [dyn] (const BandParams& band, double f)
+            { return EqEngine::bandResponseDb (band, dyn, 1.0f, false, f, 48000.0, PhaseMode::ZeroLatency); };
+            for (std::size_t b = lo; b <= hi; ++b)
+                jacobian[(b - lo) * (std::size_t) nv + (std::size_t) j] =
+                    weight[b] * (response (upper, kThirdOctHz[b]) - response (lower, kThirdOctHz[b])) / (2.0 * step);
         }
-        return cost;
+        return true;
     };
 
-    std::array<float, kThirdOctBands> r{}, rTry{};
-    float cost = residuals (r);
-    float lambda = 1.0e-2f;
-    constexpr int m = (int) (hi - lo + 1);
-    std::vector<double> J ((std::size_t) (m * nv)), A ((std::size_t) (nv * nv)), g ((std::size_t) nv),
-        delta ((std::size_t) nv);
-    std::vector<float> x0 ((std::size_t) nv);
+    std::vector<double> values;
+    values.reserve ((std::size_t) nv);
+    for (const auto& v : vars) values.push_back (encode (v));
 
-    for (int iter = 0; iter < 40 && cost > 1.0e-4f; ++iter)
+    struct ReferenceCost final : ceres::CostFunction
     {
-        for (int j = 0; j < nv; ++j)
+        ReferenceCost (decltype (evaluate)& fn, int columns, int rows) : evaluateFn (fn)
         {
-            const float x = getVar (vars[(std::size_t) j]);
-            const float h = vars[(std::size_t) j].what == 1 ? 0.05f : 0.01f;
-            setVar (vars[(std::size_t) j], x + h);
-            residuals (rTry);
-            setVar (vars[(std::size_t) j], x);
-            for (int i = 0; i < m; ++i)
-                J[(std::size_t) (i * nv + j)] = (rTry[lo + (std::size_t) i] - r[lo + (std::size_t) i]) / h;
+            mutable_parameter_block_sizes()->push_back (columns);
+            set_num_residuals (rows);
         }
-        for (int a = 0; a < nv; ++a)
+        bool Evaluate (const double* const* x, double* errors, double** jacobians) const override
         {
-            g[(std::size_t) a] = 0.0;
-            for (int i = 0; i < m; ++i)
-                g[(std::size_t) a] += J[(std::size_t) (i * nv + a)] * r[lo + (std::size_t) i];
-            for (int b = 0; b < nv; ++b)
-            {
-                double acc = 0.0;
-                for (int i = 0; i < m; ++i)
-                    acc += J[(std::size_t) (i * nv + a)] * J[(std::size_t) (i * nv + b)];
-                A[(std::size_t) (a * nv + b)] = acc;
-            }
+            return evaluateFn (x[0], errors, jacobians != nullptr ? jacobians[0] : nullptr);
         }
-        for (int j = 0; j < nv; ++j)
-            x0[(std::size_t) j] = getVar (vars[(std::size_t) j]);
-
-        bool improved = false;
-        for (int tries = 0; tries < 6 && !improved; ++tries)
-        {
-            // Solve (A + lambda diag(A)) delta = -g by Gaussian elimination with partial pivoting
-            std::vector<double> M = A, rhs ((std::size_t) nv);
-            for (int a = 0; a < nv; ++a)
-            {
-                M[(std::size_t) (a * nv + a)] += lambda * std::max (1.0e-6, A[(std::size_t) (a * nv + a)]);
-                rhs[(std::size_t) a] = -g[(std::size_t) a];
-            }
-            bool singular = false;
-            for (int c = 0; c < nv && !singular; ++c)
-            {
-                int piv = c;
-                for (int row = c + 1; row < nv; ++row)
-                    if (std::fabs (M[(std::size_t) (row * nv + c)]) > std::fabs (M[(std::size_t) (piv * nv + c)]))
-                        piv = row;
-                if (std::fabs (M[(std::size_t) (piv * nv + c)]) < 1.0e-12)
-                {
-                    singular = true;
-                    break;
-                }
-                if (piv != c)
-                {
-                    for (int k = 0; k < nv; ++k)
-                        std::swap (M[(std::size_t) (c * nv + k)], M[(std::size_t) (piv * nv + k)]);
-                    std::swap (rhs[(std::size_t) c], rhs[(std::size_t) piv]);
-                }
-                for (int row = c + 1; row < nv; ++row)
-                {
-                    const double f = M[(std::size_t) (row * nv + c)] / M[(std::size_t) (c * nv + c)];
-                    for (int k = c; k < nv; ++k)
-                        M[(std::size_t) (row * nv + k)] -= f * M[(std::size_t) (c * nv + k)];
-                    rhs[(std::size_t) row] -= f * rhs[(std::size_t) c];
-                }
-            }
-            if (!singular)
-                for (int c = nv - 1; c >= 0; --c)
-                {
-                    double acc = rhs[(std::size_t) c];
-                    for (int k = c + 1; k < nv; ++k)
-                        acc -= M[(std::size_t) (c * nv + k)] * delta[(std::size_t) k];
-                    delta[(std::size_t) c] = acc / M[(std::size_t) (c * nv + c)];
-                }
-
-            if (!singular)
-            {
-                for (int j = 0; j < nv; ++j)
-                    setVar (vars[(std::size_t) j], x0[(std::size_t) j] + (float) delta[(std::size_t) j]);
-                const float newCost = residuals (rTry);
-                if (newCost < cost)
-                {
-                    improved = true;
-                    cost = newCost;
-                    r = rTry;
-                    lambda = std::max (1.0e-5f, lambda * 0.3f);
-                    break;
-                }
-                for (int j = 0; j < nv; ++j)
-                    setVar (vars[(std::size_t) j], x0[(std::size_t) j]);
-            }
-            lambda *= 8.0f;
-        }
-        if (!improved) break;
+        decltype (evaluate)& evaluateFn;
+    };
+    auto* cost = new ReferenceCost (evaluate, nv, (int) (hi - lo + 1));
+    ceres::Problem problem;
+    problem.AddResidualBlock (cost, nullptr, values.data());
+    for (int j = 0; j < nv; ++j)
+    {
+        const auto& v = vars[(std::size_t) j];
+        const auto shape = bands[(std::size_t) v.band].shape;
+        const bool shelf = shape == BandShape::LowShelf || shape == BandShape::HighShelf;
+        const double lower = v.what == 0 ? std::log2 (shelf ? 40.0 : 30.0)
+                            : v.what == 1 ? -maxCutDb : std::log2 (0.35);
+        const double upper = v.what == 0 ? std::log2 (shelf ? 14000.0 : 16000.0)
+                            : v.what == 1 ? maxBoostDb : std::log2 (4.0);
+        values[(std::size_t) j] = std::clamp (values[(std::size_t) j], lower, upper);
+        problem.SetParameterLowerBound (values.data(), j, lower);
+        problem.SetParameterUpperBound (values.data(), j, upper);
     }
+    const auto initial = values;
+    ceres::Solver::Options options;
+    options.linear_solver_type = ceres::DENSE_NORMAL_CHOLESKY;
+    options.function_tolerance = 1.0e-4;
+    options.max_num_iterations = 40;
+    options.initial_trust_region_radius = 100.0;
+    options.logging_type = ceres::SILENT;
+    ceres::Solver::Summary summary;
+    ceres::Solve (options, &problem, &summary);
+    apply ((summary.IsSolutionUsable() ? values : initial).data());
 
     for (const auto& v : vars)
     {
@@ -373,7 +348,7 @@ void fitParametricBands (std::array<BandParams, kMaxBands>& bands, int& slot, in
             if (!loOk && !hiOk) break;
         }
         const float bwOct = std::max (0.45f, (float) span * (1.0f / 3.0f));
-        float q = clampf (1.41f / bwOct, 0.55f, 3.2f);
+        float q = std::clamp (1.41f / bwOct, 0.55f, 3.2f);
 
         BandParams bp{};
         bp.active = true;
@@ -389,25 +364,25 @@ void fitParametricBands (std::array<BandParams, kMaxBands>& bands, int& slot, in
         {
             bp.shape = BandShape::LowShelf;
             bp.q = 0.71f;
-            bp.freqHz = clampf (bp.freqHz * 1.25f, 70.0f, 220.0f);
+            bp.freqHz = std::clamp (bp.freqHz * 1.25f, 70.0f, 220.0f);
         }
         else if (highEdge)
         {
             bp.shape = BandShape::HighShelf;
             bp.q = 0.71f;
-            bp.freqHz = clampf (bp.freqHz * 0.85f, 5000.0f, 12000.0f);
+            bp.freqHz = std::clamp (bp.freqHz * 0.85f, 5000.0f, 12000.0f);
         }
         else
         {
             bp.shape = BandShape::Bell;
         }
 
-        const float g = clampf (rawGain, -maxCutDb, maxBoostDb);
+        const float g = std::clamp (rawGain, -maxCutDb, maxBoostDb);
         if (allowDynamic && g < -1.5f && bp.shape == BandShape::Bell && bandCrest[(std::size_t) bestB] > 4.2f)
         {
             // Intermittent mud / harshness: split into gentle static base + dynamic clamp
             bp.gainDb = std::round (g * 0.35f * 10.0f) * 0.1f;
-            bp.dynRangeDb = std::round (clampf (g * 0.85f, -maxCutDb, -1.0f) * 10.0f) * 0.1f;
+            bp.dynRangeDb = std::round (std::clamp (g * 0.85f, -maxCutDb, -1.0f) * 10.0f) * 0.1f;
             bp.dynAuto = true;
         }
         else
@@ -440,31 +415,16 @@ std::array<float, kNumProfiles> AiEngine::classify (const SignalFeatures& featur
     const auto v = features.toVector();
     std::array<float, model::kFeatDim> z{};
     for (int i = 0; i < model::kFeatDim; ++i)
-        z[(std::size_t) i] = clampf ((v[(std::size_t) i] - model::kFeatMean[(std::size_t) i]) /
+        z[(std::size_t) i] = std::clamp ((v[(std::size_t) i] - model::kFeatMean[(std::size_t) i]) /
                                          std::max (model::kFeatStd[(std::size_t) i], 1.0e-5f),
                                      -6.0f, 6.0f);
 
-    std::array<float, model::kClsHidden> h{};
-    for (int o = 0; o < model::kClsHidden; ++o)
-    {
-        float acc = model::kClsB1[(std::size_t) o];
-        const std::size_t row = (std::size_t) o * model::kFeatDim;
-        for (int i = 0; i < model::kFeatDim; ++i)
-            acc += model::kClsW1[row + (std::size_t) i] * z[(std::size_t) i];
-        h[(std::size_t) o] = silu (acc);
-    }
+    auto h = denseLayer (z, model::kClsW1, model::kClsB1);
+    for (auto& value : h)
+        value = silu (value);
+    const auto logits = denseLayer (h, model::kClsW2, model::kClsB2);
+    const float maxLogit = *std::max_element (logits.begin(), logits.end());
 
-    std::array<float, kNumProfiles> logits{};
-    float maxLogit = -1.0e9f;
-    for (int c = 0; c < kNumProfiles; ++c)
-    {
-        float acc = model::kClsB2[(std::size_t) c];
-        const std::size_t row = (std::size_t) c * model::kClsHidden;
-        for (int i = 0; i < model::kClsHidden; ++i)
-            acc += model::kClsW2[row + (std::size_t) i] * h[(std::size_t) i];
-        logits[(std::size_t) c] = acc;
-        maxLogit = std::max (maxLogit, acc);
-    }
 
     std::array<float, kNumProfiles> probs{};
     float sumExp = 0.0f;
@@ -541,8 +501,8 @@ AiPrediction AiEngine::predictSmartLearn (const SignalFeatures& features, const 
         bp.active = true;
         bp.shape = BandShape::Bell;
         bp.freqHz = std::round (pk.freqHz);
-        bp.q = clampf (3.0f + 0.14f * (pk.prominenceDb - 16.0f), 3.0f, 5.5f);
-        const float cut = clampf (-(pk.prominenceDb - 14.0f) * 0.45f, -4.5f, -1.5f);
+        bp.q = std::clamp (3.0f + 0.14f * (pk.prominenceDb - 16.0f), 3.0f, 5.5f);
+        const float cut = std::clamp (-(pk.prominenceDb - 14.0f) * 0.45f, -4.5f, -1.5f);
         bp.gainDb = std::round (cut * 0.25f * 10.0f) * 0.1f;
         bp.dynRangeDb = std::round (cut * 0.85f * 10.0f) * 0.1f;
         bp.dynAuto = true;
@@ -618,7 +578,7 @@ std::array<float, kThirdOctBands> AiEngine::maskingCarve (const SpectralProfile&
         // Power share relative to the lead's strongest band: bands 10 dB under it count 1/10
         const float leadRelevance = std::pow (10.0f, 0.1f * (scSpec.bandRelDb[i] - leadPeakRel));
         if (leadRelevance < 0.05f) continue; // > 13 dB under the lead's own peak: not what makes it audible
-        clash[i] = clampf (margin + 12.0f, 0.0f, 24.0f) * leadRelevance * weight;
+        clash[i] = std::clamp (margin + 12.0f, 0.0f, 24.0f) * leadRelevance * weight;
     }
 
     // Accumulate each maskee's score on the masker band that causes it
@@ -699,7 +659,7 @@ AiPrediction AiEngine::predictSmartUnmask (const SpectralProfile& mainSpec, cons
         bp.freqHz = kThirdOctHz[(std::size_t) bestB];
         bp.gainDb = 0.0f; // pure dynamic carving: 0 dB whenever the trigger is quiet
         bp.q = bp.freqHz < 160.0f ? 1.6f : 1.9f;
-        bp.dynRangeDb = std::round (clampf (-2.5f - 0.18f * bestScore, -6.5f, -2.5f) * 10.0f) * 0.1f;
+        bp.dynRangeDb = std::round (std::clamp (-2.5f - 0.18f * bestScore, -6.5f, -2.5f) * 10.0f) * 0.1f;
         bp.dynAuto = true;
         bp.dynExtSc = triggerFromSidechain;
         pred.baseBands[(std::size_t) slot++] = bp;
@@ -723,7 +683,7 @@ AiPrediction AiEngine::matchReference (const SpectralProfile& trackSpec, const S
         if (trackSpec.bandAbsDb[b] < -68.0f && refSpec.bandAbsDb[b] < -68.0f) continue;
         // Softly taper extreme lows/highs so noise floor differences aren't boosted
         const float edgeTaper = (b <= 5 || b >= 28) ? 0.65f : 1.0f;
-        rawDelta[b] = clampf ((refSpec.bandRelDb[b] - trackSpec.bandRelDb[b]) * edgeTaper, -9.0f, 9.0f);
+        rawDelta[b] = std::clamp ((refSpec.bandRelDb[b] - trackSpec.bandRelDb[b]) * edgeTaper, -9.0f, 9.0f);
     }
     std::array<float, kThirdOctBands> delta{};
     for (std::size_t b = 4; b <= 29; ++b)
@@ -820,21 +780,21 @@ void AiEngine::refineOnAudio (AiPrediction& pred, float intensity, const float* 
             }
         }
         pred.afterErrDb = bestErr;
+        pred.testedOnAudio = true;
     }
-    pred.testedOnAudio = true;
 }
 
 std::array<BandParams, kMaxBands> AiEngine::applyIntensity (const AiPrediction& base, float intensity)
 {
-    const float k = clampf (intensity, 0.5f, 1.5f);
+    const float k = std::clamp (intensity, 0.5f, 1.5f);
     auto out = base.baseBands;
     for (auto& b : out)
     {
         if (!b.active) continue;
         if (shapeUsesGain (b.shape))
         {
-            b.gainDb = clampf (std::round (b.gainDb * k * 10.0f) * 0.1f, -24.0f, 24.0f);
-            b.dynRangeDb = clampf (std::round (b.dynRangeDb * k * 10.0f) * 0.1f, -24.0f, 24.0f);
+            b.gainDb = std::clamp (std::round (b.gainDb * k * 10.0f) * 0.1f, -24.0f, 24.0f);
+            b.dynRangeDb = std::clamp (std::round (b.dynRangeDb * k * 10.0f) * 0.1f, -24.0f, 24.0f);
         }
     }
     return out;

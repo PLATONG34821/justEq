@@ -214,28 +214,12 @@ justEqProcessor::justEqProcessor()
     share = std::make_unique<justeq::InstanceShare>();
     undoManager.clearUndoHistory();
     startThread (juce::Thread::Priority::normal);
-    dispatchTimer = std::make_unique<DispatchTimer> (callbackGuard, [this] { handleDispatchTick(); });
+    messageBridge.startTicking ([this] { handleDispatchTick(); });
 }
 
 justEqProcessor::~justEqProcessor()
 {
-    std::unique_ptr<DispatchTimer> detachedTimer;
-    {
-        const std::lock_guard<std::mutex> lock (callbackGuard->mutex);
-        callbackGuard->alive = false;
-        detachedTimer = std::move (dispatchTimer);
-    }
-    if (detachedTimer != nullptr)
-    {
-        if (auto* mm = juce::MessageManager::getInstanceWithoutCreating(); mm != nullptr && mm->isThisTheMessageThread())
-            detachedTimer.reset();
-        else
-        {
-            justeq::pinPluginBinary();
-            auto* raw = detachedTimer.release();
-            if (!juce::MessageManager::callAsync ([raw] { delete raw; })) delete raw;
-        }
-    }
+    messageBridge.stop();
     stopWorker.store (true, std::memory_order_release);
     refMatchCancel.store (true, std::memory_order_release);
     apvts.removeParameterListener ("intensity", this);
@@ -270,6 +254,8 @@ void justEqProcessor::prepareToPlay (double sampleRate, int)
     const double safeSr = std::isfinite (sampleRate) ? std::clamp (sampleRate, 8000.0, 768000.0) : 48000.0;
     const double prevSr = currentSampleRate.exchange (safeSr, std::memory_order_relaxed);
     if (std::fabs (safeSr - prevSr) > 1.0) cancelLearnInternal();
+    scActiveHoldSamples = 0;
+    scSignalActive.store (false, std::memory_order_relaxed);
     analyzerNeedsPrepare.store (true, std::memory_order_release);
     eq.prepare (safeSr);
     const auto params = readParams();
@@ -345,14 +331,13 @@ void justEqProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
     const float* extScR = (hasScBus && scBuf.getNumChannels() > 1) ? scBuf.getReadPointer (1) : extScL;
 
     const auto params = readParams();
-    const float inGainLin = std::pow (10.0f, params.inputGainDb * 0.05f);
+    const float inGainLin = juce::Decibels::decibelsToGain (params.inputGainDb);
 
     // 1. Push pre-EQ audio + optional sidechain into lock-free AI FIFO and live pre/SC spectrum rings.
     auto cleanSample = [] (float v) noexcept { return std::isfinite (v) ? v : 0.0f; };
     float scPeak = 0.0f;
     {
-        int s1 = 0, n1 = 0, s2 = 0, n2 = 0;
-        audioFifo.prepareToWrite (n, s1, n1, s2, n2);
+        const auto scope = audioFifo.write (n);
         auto writeSeg = [&] (int dst, int srcOff, int count)
         {
             for (int i = 0; i < count; ++i)
@@ -369,11 +354,15 @@ void justEqProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
                 scPeak = std::max ({ scPeak, std::fabs (sl), std::fabs (sr) });
             }
         };
-        if (n1 > 0) writeSeg (s1, 0, n1);
-        if (n2 > 0) writeSeg (s2, n1, n2);
-        audioFifo.finishedWrite (n1 + n2);
+        if (scope.blockSize1 > 0) writeSeg (scope.startIndex1, 0, scope.blockSize1);
+        if (scope.blockSize2 > 0) writeSeg (scope.startIndex2, scope.blockSize1, scope.blockSize2);
     }
-    scSignalActive.store (hasScBus && scPeak > 0.0008f, std::memory_order_relaxed);
+    const double srNow = currentSampleRate.load (std::memory_order_relaxed);
+    if (hasScBus && scPeak > 0.0008f)
+        scActiveHoldSamples = (int) std::round (0.35 * srNow);
+    else
+        scActiveHoldSamples = std::max (0, scActiveHoldSamples - n);
+    scSignalActive.store (hasScBus && scActiveHoldSamples > 0, std::memory_order_relaxed);
 
     const int wStart = specRingWrite.load (std::memory_order_relaxed);
     {
@@ -411,7 +400,6 @@ void justEqProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
     }
 
     // 4. Publish live meters
-    const double srNow = currentSampleRate.load (std::memory_order_relaxed);
     const float decay = std::exp (-(float) n / std::max (1.0f, (float) (0.14 * srNow)));
     meterInPeakDb.store (m.inputPeakDb, std::memory_order_relaxed);
     meterOutPeakDb.store (m.outputPeakDb, std::memory_order_relaxed);
@@ -693,6 +681,7 @@ void justEqProcessor::parameterChanged (const juce::String& parameterID, float)
     if (parameterID == "phase_mode" || parameterID == "tame" || parameterID == "linear_res" ||
         parameterID.endsWith ("_dyn_spectral") || parameterID.endsWith ("_active") || parameterID.endsWith ("_shape"))
     {
+        if (parameterID == "phase_mode" && juce::MessageManager::existsAndIsCurrentThread()) eq.wakeLinearPhase();
         updateLatency (false);
         return;
     }
@@ -744,9 +733,11 @@ juce::String justEqProcessor::newerVersion() const { return updates->newerVersio
 
 void justEqProcessor::run()
 {
+    juce::ScopedNoDenormals noDenormals;
     std::vector<float> tempL (4096), tempR (4096), tempScL (4096), tempScR (4096);
     int framesSinceClassify = 0;
     uint64_t localLearnGen = 0;
+    uint64_t localStateGen = 0;
     double localLearnRate = 48000.0;
 
     // Recent mono audio -> 1/3-octave spectrum published ~10x per second for other justEq instances
@@ -798,13 +789,7 @@ void justEqProcessor::run()
     {
         if (analyzerNeedsPrepare.exchange (false, std::memory_order_acq_rel))
         {
-            const int stale = audioFifo.getNumReady();
-            if (stale > 0)
-            {
-                int s1 = 0, n1 = 0, s2 = 0, n2 = 0;
-                audioFifo.prepareToRead (stale, s1, n1, s2, n2);
-                audioFifo.finishedRead (n1 + n2);
-            }
+            if (const int stale = audioFifo.getNumReady(); stale > 0) (void) audioFifo.read (stale);
             localLearnRate = currentSampleRate.load (std::memory_order_relaxed);
             analyzer.prepare (localLearnRate);
             learnAudioPendingL.clear();
@@ -819,6 +804,7 @@ void justEqProcessor::run()
         if (learnResetRequested.exchange (false, std::memory_order_acq_rel))
         {
             localLearnGen = learnGeneration.load (std::memory_order_acquire);
+            localStateGen = stateGeneration.load (std::memory_order_acquire);
             localLearnRate = currentSampleRate.load (std::memory_order_relaxed);
             analyzer.resetLearn();
             learnAudioPendingL.clear();
@@ -854,24 +840,29 @@ void justEqProcessor::run()
         while (ready > 0 && !threadShouldExit() && !stopWorker.load (std::memory_order_relaxed))
         {
             const int chunk = std::min (ready, (int) tempL.size());
-            int s1 = 0, n1 = 0, s2 = 0, n2 = 0;
-            audioFifo.prepareToRead (chunk, s1, n1, s2, n2);
-            if (n1 > 0)
+            int count = 0;
             {
-                std::copy_n (fifoMainL.data() + s1, n1, tempL.data());
-                std::copy_n (fifoMainR.data() + s1, n1, tempR.data());
-                std::copy_n (fifoScL.data() + s1, n1, tempScL.data());
-                std::copy_n (fifoScR.data() + s1, n1, tempScR.data());
+                const auto scope = audioFifo.read (chunk);
+                if (scope.blockSize1 > 0)
+                {
+                    std::copy_n (fifoMainL.data() + scope.startIndex1, scope.blockSize1, tempL.data());
+                    std::copy_n (fifoMainR.data() + scope.startIndex1, scope.blockSize1, tempR.data());
+                    std::copy_n (fifoScL.data() + scope.startIndex1, scope.blockSize1, tempScL.data());
+                    std::copy_n (fifoScR.data() + scope.startIndex1, scope.blockSize1, tempScR.data());
+                }
+                if (scope.blockSize2 > 0)
+                {
+                    std::copy_n (fifoMainL.data() + scope.startIndex2, scope.blockSize2,
+                                 tempL.data() + scope.blockSize1);
+                    std::copy_n (fifoMainR.data() + scope.startIndex2, scope.blockSize2,
+                                 tempR.data() + scope.blockSize1);
+                    std::copy_n (fifoScL.data() + scope.startIndex2, scope.blockSize2,
+                                 tempScL.data() + scope.blockSize1);
+                    std::copy_n (fifoScR.data() + scope.startIndex2, scope.blockSize2,
+                                 tempScR.data() + scope.blockSize1);
+                }
+                count = scope.blockSize1 + scope.blockSize2;
             }
-            if (n2 > 0)
-            {
-                std::copy_n (fifoMainL.data() + s2, n2, tempL.data() + n1);
-                std::copy_n (fifoMainR.data() + s2, n2, tempR.data() + n1);
-                std::copy_n (fifoScL.data() + s2, n2, tempScL.data() + n1);
-                std::copy_n (fifoScR.data() + s2, n2, tempScR.data() + n1);
-            }
-            const int count = n1 + n2;
-            audioFifo.finishedRead (count);
             for (int i = 0; i < count; ++i)
             {
                 pubRing[(std::size_t) pubWrite] = 0.5f * (tempL[(std::size_t) i] + tempR[(std::size_t) i]);
@@ -884,22 +875,25 @@ void justEqProcessor::run()
             if (learningState.load (std::memory_order_relaxed) &&
                 !learnResetRequested.load (std::memory_order_acquire) &&
                 localLearnGen == learnGeneration.load (std::memory_order_acquire) &&
-                learnAudioPendingL.size() < (std::size_t) (15.0 * localLearnRate))
+                learnAudioPendingL.size() < (std::size_t) (15.0 * localLearnRate) && count > 0)
             {
-                float peak = 0.0f, scPeak = 0.0f;
-                for (int i = 0; i < count; ++i)
+                auto absPeak = [count] (const float* a, const float* b)
                 {
-                    peak = std::max ({ peak, std::fabs (tempL[(std::size_t) i]), std::fabs (tempR[(std::size_t) i]) });
-                    scPeak = std::max (
-                        { scPeak, std::fabs (tempScL[(std::size_t) i]), std::fabs (tempScR[(std::size_t) i]) });
-                }
-                if (peak > 0.00126f) // -58 dBFS gate
+                    const auto mmA = juce::FloatVectorOperations::findMinAndMax (a, count);
+                    const auto mmB = juce::FloatVectorOperations::findMinAndMax (b, count);
+                    return std::max ({ std::fabs (mmA.getStart()), std::fabs (mmA.getEnd()),
+                                       std::fabs (mmB.getStart()), std::fabs (mmB.getEnd()) });
+                };
+                const float gateLin = juce::Decibels::decibelsToGain (-58.0f);
+                if (absPeak (tempL.data(), tempR.data()) > gateLin)
                 {
                     learnAudioPendingL.insert (learnAudioPendingL.end(), tempL.begin(), tempL.begin() + count);
                     learnAudioPendingR.insert (learnAudioPendingR.end(), tempR.begin(), tempR.begin() + count);
                     learnScPendingL.insert (learnScPendingL.end(), tempScL.begin(), tempScL.begin() + count);
                     learnScPendingR.insert (learnScPendingR.end(), tempScR.begin(), tempScR.begin() + count);
-                    if (scPeak > 0.00126f && scBusAvailable.load (std::memory_order_relaxed)) learnSawExtSc = true;
+                    if (absPeak (tempScL.data(), tempScR.data()) > gateLin &&
+                        scBusAvailable.load (std::memory_order_relaxed))
+                        learnSawExtSc = true;
                 }
             }
         }
@@ -998,36 +992,43 @@ void justEqProcessor::run()
                     stopWorker.load (std::memory_order_relaxed))
                     continue;
 
-                const auto scaledBands = justeq::AiEngine::applyIntensity (pred, intensity);
-                {
-                    const auto sep = juce::String::fromUTF8 ("  \xc2\xb7  ");
-                    const juce::ScopedLock sl (stateLock);
-                    learnedPrediction = pred;
-                    learnAudioRate = localLearnRate;
-                    learnAudioL.swap (learnAudioPendingL);
-                    learnAudioR.swap (learnAudioPendingR);
-                    lastExplanation = juce::String (justeq::AiEngine::explain (pred, intensity));
-                    lastSummary = (pred.smartUnmask
-                                       ? juce::String ("Smart Unmask") +
-                                             (unmaskedAgainst.isNotEmpty() ? " vs " + unmaskedAgainst : juce::String())
-                                       : juce::String (justeq::profileName (pred.detectedProfile))) +
-                                  sep + juce::String (pred.numBands) + (pred.numBands == 1 ? " band" : " bands") + sep +
-                                  juce::String (feat.lufsIntegrated, 1) + " LUFS";
-                }
-                hasLearned.store (true, std::memory_order_release);
-                meterDetectedProfile.store ((int) pred.detectedProfile, std::memory_order_relaxed);
-                meterDetectedConf.store (pred.confidence, std::memory_order_relaxed);
+                const auto sep = juce::String::fromUTF8 ("  \xc2\xb7  ");
+                const auto summary =
+                    (pred.smartUnmask
+                         ? juce::String ("Smart Unmask") +
+                               (unmaskedAgainst.isNotEmpty() ? " vs " + unmaskedAgainst : juce::String())
+                         : juce::String (justeq::profileName (pred.detectedProfile))) +
+                    sep + juce::String (pred.numBands) + (pred.numBands == 1 ? " band" : " bands") + sep +
+                    juce::String (feat.lufsIntegrated, 1) + " LUFS";
 
-                auto guard = callbackGuard;
+                auto audioL = std::make_shared<std::vector<float>> (std::move (learnAudioPendingL));
+                auto audioR = std::make_shared<std::vector<float>> (std::move (learnAudioPendingR));
                 const uint64_t applyGen = localLearnGen;
-                juce::MessageManager::callAsync (
-                    [this, guard, applyGen, scaledBands]
+                const uint64_t applyStateGen = localStateGen;
+                const double applyRate = localLearnRate;
+                messageBridge.post (
+                    [this, applyGen, applyStateGen, pred, summary, applyRate, audioL, audioR]
                     {
-                        const std::lock_guard<std::mutex> lock (guard->mutex);
-                        if (!guard->alive || !learnApplying.load (std::memory_order_acquire) ||
-                            applyGen != learnGeneration.load (std::memory_order_acquire))
+                        if (!learnApplying.load (std::memory_order_acquire) ||
+                            applyGen != learnGeneration.load (std::memory_order_acquire) ||
+                            applyStateGen != stateGeneration.load (std::memory_order_acquire))
                             return;
-                        applyBandsToHost (scaledBands, true, "Smart Learn EQ");
+                        const float curIntensity = pIntensity->load (std::memory_order_relaxed) * 0.01f;
+                        const auto curBands = justeq::AiEngine::applyIntensity (pred, curIntensity);
+                        const auto expl = juce::String (justeq::AiEngine::explain (pred, curIntensity));
+                        {
+                            const juce::ScopedLock sl (stateLock);
+                            learnedPrediction = pred;
+                            learnAudioRate = applyRate;
+                            learnAudioL.swap (*audioL);
+                            learnAudioR.swap (*audioR);
+                            lastExplanation = expl;
+                            lastSummary = summary;
+                        }
+                        hasLearned.store (true, std::memory_order_release);
+                        meterDetectedProfile.store ((int) pred.detectedProfile, std::memory_order_relaxed);
+                        meterDetectedConf.store (pred.confidence, std::memory_order_relaxed);
+                        applyBandsToHost (curBands, true, "Smart Learn EQ");
                         learnApplying.store (false, std::memory_order_release);
                         learningState.store (false, std::memory_order_release);
                         waitingAudioState.store (false, std::memory_order_relaxed);
@@ -1184,25 +1185,21 @@ juce::String justEqProcessor::analyzeReferenceFile (const juce::File& file, cons
     const int len = (int) std::min<juce::int64> (total - start, (juce::int64) (reader->sampleRate * 60.0));
     if (len < 4096) return "The reference audio is too short.";
 
-    std::vector<float> refL, refR;
-    refL.reserve ((std::size_t) len);
-    refR.reserve ((std::size_t) len);
+    juce::AudioBuffer<float> refBuf (2, len);
+    refBuf.clear();
     constexpr int kChunk = 65536;
-    juce::AudioBuffer<float> chunkBuf (2, kChunk);
     for (int done = 0; done < len;)
     {
         if (cancel != nullptr && cancel->load (std::memory_order_acquire)) return {};
         const int n = std::min (kChunk, len - done);
-        chunkBuf.clear();
-        if (!reader->read (&chunkBuf, 0, n, start + done, true, true))
+        if (!reader->read (&refBuf, done, n, start + done, true, true))
             return "Couldn't read " + file.getFileName() + ".";
-        refL.insert (refL.end(), chunkBuf.getReadPointer (0), chunkBuf.getReadPointer (0) + n);
-        refR.insert (refR.end(), chunkBuf.getReadPointer (1), chunkBuf.getReadPointer (1) + n);
         done += n;
     }
 
     if (cancel != nullptr && cancel->load (std::memory_order_acquire)) return {};
-    outSpec = justeq::analyzeSpectrum (refL.data(), refR.data(), refL.size(), reader->sampleRate, cancel);
+    outSpec = justeq::analyzeSpectrum (refBuf.getReadPointer (0), refBuf.getReadPointer (1), (std::size_t) len,
+                                       reader->sampleRate, cancel);
     if (!outSpec.valid) return "The reference audio is silent.";
     return {};
 }
@@ -1275,12 +1272,12 @@ void justEqProcessor::matchReferenceAsync (const juce::File& file, std::function
     refMatchCancel.store (false, std::memory_order_release);
     const uint64_t startStateGen = stateGeneration.load (std::memory_order_acquire);
     const float intensity = pIntensity->load (std::memory_order_relaxed) * 0.01f;
-    auto guard = callbackGuard;
 
     refMatchThread = std::thread (
-        [this, guard, file, refL = std::move (l), refR = std::move (r), learnedSr, intensity, myGen, startStateGen,
+        [this, file, refL = std::move (l), refR = std::move (r), learnedSr, intensity, myGen, startStateGen,
          doneCb = std::move (onDone)]() mutable
         {
+            juce::ScopedNoDenormals noDenormals;
             justeq::SpectralProfile refSpec;
             juce::String err = analyzeReferenceFile (file, &refMatchCancel, refSpec);
             justeq::AiPrediction pred{};
@@ -1304,18 +1301,17 @@ void justEqProcessor::matchReferenceAsync (const juce::File& file, std::function
 
             if (refMatchCancel.load (std::memory_order_acquire)) return;
 
-            juce::MessageManager::callAsync (
-                [this, guard, myGen, startStateGen, file, pred, scaledBands, intensity, err,
-                 replyCb = std::move (doneCb)]() mutable
+            auto replyCb = std::make_shared<std::function<void (juce::String)>> (std::move (doneCb));
+            messageBridge.post (
+                [this, myGen, startStateGen, file, pred, scaledBands, intensity, err, replyCb]
                 {
-                    const std::lock_guard<std::mutex> lock (guard->mutex);
-                    if (!guard->alive || myGen != refMatchGeneration.load (std::memory_order_acquire) ||
+                    if (myGen != refMatchGeneration.load (std::memory_order_acquire) ||
                         startStateGen != stateGeneration.load (std::memory_order_acquire))
                         return;
 
                     if (err.isNotEmpty())
                     {
-                        if (replyCb) replyCb (err);
+                        if (*replyCb) (*replyCb) (err);
                         return;
                     }
 
@@ -1332,7 +1328,7 @@ void justEqProcessor::matchReferenceAsync (const juce::File& file, std::function
                     hasLearned.store (true, std::memory_order_release);
                     applyBandsToHost (scaledBands, true, "Match Reference EQ");
                     sendChangeMessage();
-                    if (replyCb) replyCb (text);
+                    if (*replyCb) (*replyCb) (text);
                 });
         });
 }
@@ -1557,6 +1553,9 @@ void justEqProcessor::applyStateXml (const juce::XmlElement& xml, bool snapDsp)
         {
             snapDspRequested.store (true, std::memory_order_release);
             undoManager.clearUndoHistory();
+            abSlots[0].reset();
+            abSlots[1].reset();
+            activeAbSlot = 0;
         }
         updateLatency (true);
         sendChangeMessage();
@@ -1569,17 +1568,21 @@ void justEqProcessor::applyStateXml (const juce::XmlElement& xml, bool snapDsp)
     reportedLatency.store (lat, std::memory_order_relaxed);
     latencyUpdatePending.store (true, std::memory_order_release);
 
-    auto guard = callbackGuard;
-    juce::MessageManager::callAsync (
-        [this, guard, myStateGen, tree, snapDsp]() mutable
+    messageBridge.post (
+        [this, myStateGen, tree, snapDsp]
         {
-            const std::lock_guard<std::mutex> lock (guard->mutex);
-            if (!guard->alive || myStateGen != stateGeneration.load (std::memory_order_acquire)) return;
+            if (myStateGen != stateGeneration.load (std::memory_order_acquire)) return;
             suppressIntensityCallback.fetch_add (1, std::memory_order_acq_rel);
             apvts.replaceState (tree);
             justeq::restoreStateParameters (*this, apvts.state);
             suppressIntensityCallback.fetch_sub (1, std::memory_order_acq_rel);
-            if (snapDsp) undoManager.clearUndoHistory();
+            if (snapDsp)
+            {
+                undoManager.clearUndoHistory();
+                abSlots[0].reset();
+                abSlots[1].reset();
+                activeAbSlot = 0;
+            }
             updateLatency (true);
             sendChangeMessage();
         });
@@ -1735,7 +1738,10 @@ void justEqProcessor::setCurrentProgram (int index)
 {
     const auto& ps = factoryPresets();
     if (!juce::isPositiveAndBelow (index, (int) ps.size()) || index == currentProgram) return;
-    selectFactoryPreset (index, false);
+    if (juce::MessageManager::existsAndIsCurrentThread())
+        selectFactoryPreset (index, false);
+    else
+        messageBridge.post ([this, index] { selectFactoryPreset (index, false); });
 }
 
 void justEqProcessor::selectFactoryPreset (int index) { selectFactoryPreset (index, true); }
@@ -1777,9 +1783,13 @@ void justEqProcessor::selectFactoryPreset (int index, bool notifyHostProgram)
     {
         if (auto* p = apvts.getParameter (id))
         {
-            p->beginChangeGesture();
-            p->setValueNotifyingHost (p->convertTo0to1 (plain));
-            p->endChangeGesture();
+            const float norm = p->convertTo0to1 (p->getNormalisableRange().snapToLegalValue (plain));
+            if (std::abs (p->getValue() - norm) > 1.0e-6f)
+            {
+                p->beginChangeGesture();
+                p->setValueNotifyingHost (norm);
+                p->endChangeGesture();
+            }
         }
     };
     setGlobal ("input_gain", 0.0f);
@@ -1811,11 +1821,20 @@ juce::File justEqProcessor::userPresetFolder()
 bool justEqProcessor::saveUserPreset (const juce::File& file)
 {
     if (!file.getParentDirectory().createDirectory()) return false;
-    if (!createStateXml()->writeTo (file)) return false;
-    currentProgram = -1;
+    juce::String prevName;
+    const int prevProgram = currentProgram;
     {
         const juce::ScopedLock sl (stateLock);
+        prevName = currentPresetName;
         currentPresetName = file.getFileNameWithoutExtension();
+    }
+    currentProgram = -1;
+    if (!createStateXml()->writeTo (file))
+    {
+        currentProgram = prevProgram;
+        const juce::ScopedLock sl (stateLock);
+        currentPresetName = prevName;
+        return false;
     }
     sendChangeMessage();
     return true;

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <xsimd/xsimd.hpp>
 
 namespace justeq
 {
@@ -73,15 +74,12 @@ void FeatureAnalyzerCore::setupFilters()
     };
     for (std::size_t b = 0; b < SignalFeatures::kBands; ++b)
     {
-        auto& f = bandFilters[b];
         const double w0 = 2.0 * std::numbers::pi * std::min (centres[b], 0.42 * sr) / sr;
         const double alpha = std::sin (w0) / (2.0 * std::numbers::sqrt2);
         const double a0 = 1.0 + alpha;
-        f.b0 = alpha / a0;
-        f.b1 = 0.0;
-        f.b2 = -alpha / a0;
-        f.a1 = -2.0 * std::cos (w0) / a0;
-        f.a2 = (1.0 - alpha) / a0;
+        bandB0[b] = alpha / a0;
+        bandA1[b] = -2.0 * std::cos (w0) / a0;
+        bandA2[b] = (1.0 - alpha) / a0;
     }
 
     lpSub = makeLowPass (150.0);
@@ -102,8 +100,8 @@ void FeatureAnalyzerCore::reset()
     bpMidHp.reset();
     bpMidLp.reset();
     hpHigh.reset();
-    for (auto& f : bandFilters)
-        f.reset();
+    bandZ1.fill (0.0);
+    bandZ2.fill (0.0);
     lastMid = 0.0;
     ringWrite = 0;
     ringFilled = 0;
@@ -141,10 +139,17 @@ int FeatureAnalyzerCore::pushSamples (const float* left, const float* right, std
         current.subSq += sub * sub;
         current.midSq += midBand * midBand;
         current.highSq += high * high;
-        for (std::size_t b = 0; b < SignalFeatures::kBands; ++b)
+        using Batch = xsimd::batch<double>;
+        static_assert (SignalFeatures::kBands % Batch::size == 0);
+        const auto clean = [] (Batch state) { return xsimd::select (xsimd::abs (state) < Batch (1.0e-25), Batch (0.0), state); };
+        for (std::size_t b = 0; b < SignalFeatures::kBands; b += Batch::size)
         {
-            const double y = bandFilters[b].process (mid);
-            current.bandSq[b] += y * y;
+            const auto input = Batch::load_unaligned (bandB0.data() + b) * Batch (mid);
+            const auto y = input + Batch::load_unaligned (bandZ1.data() + b);
+            clean (Batch::load_unaligned (bandZ2.data() + b) - Batch::load_unaligned (bandA1.data() + b) * y)
+                .store_unaligned (bandZ1.data() + b);
+            clean (-input - Batch::load_unaligned (bandA2.data() + b) * y).store_unaligned (bandZ2.data() + b);
+            (Batch::load_unaligned (current.bandSq.data() + b) + y * y).store_unaligned (current.bandSq.data() + b);
         }
         if ((mid >= 0.0) != (lastMid >= 0.0)) ++current.zeroCrossings;
         lastMid = mid;
