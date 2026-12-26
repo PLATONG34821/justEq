@@ -602,7 +602,7 @@ int main (int argc, char** argv)
 
     std::printf ("5. Interactive Band Add/Delete, Undo/Redo, A/B Slots, Warnings & UpdateCheck\n");
     const int added = proc->addBand (justeq::BandShape::Bell, 1500.0f, 4.5f, 2.0f);
-    pumpMs (120);
+    waitFor ([&] { return proc->canUndo(); }, 2000);
     check (added >= 0 && proc->getTelemetry().params.bands[(std::size_t) added].active && proc->canUndo(),
            "addBand() creates Band " + juce::String (added + 1) + " and records Undo transaction");
 
