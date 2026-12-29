@@ -596,9 +596,9 @@ void EqCanvas::paint (juce::Graphics& g)
     }
     else
     {
-        g.setFont (font (Weight::Regular, 11.0f));
-        g.setColour (Palette::faint);
-        g.drawText ("Double-click to add band" + sep + "drag Freq / Gain" + sep + "Alt+drag Dyn" + sep + "wheel Q / Slope",
+        g.setFont (font (Weight::Regular, 12.0f));
+        g.setColour (Palette::dim);
+        g.drawText ("Double-click anywhere on the graph to add a band, or play audio and press Learn.",
                     headerArea.withTrimmedRight (150.0f), juce::Justification::centredLeft, true);
     }
 

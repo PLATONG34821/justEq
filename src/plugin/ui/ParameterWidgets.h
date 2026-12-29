@@ -41,7 +41,7 @@ private:
 };
 
 /** A continuous parameter as a small ring in the style of the gauge. Drag up / down (Shift = fine), wheel to nudge,
-    double-click the ring to reset, double-click the value to type one. Bipolar values fill from 12 o'clock. */
+    double-click the ring to reset, click the value to type one. Bipolar values fill from 12 o'clock. */
 class Knob final : public juce::Component, public juce::SettableTooltipClient
 {
 public:
@@ -86,7 +86,7 @@ private:
 
     float currentPlain = 0.0f, effectivePlain = 0.0f;
     bool effectiveVisible = false, dragging = false;
-    float dragStartNorm = 0.0f, dragStartY = 0.0f;
+    float dragNorm = 0.0f, lastDragY = 0.0f;
     std::unique_ptr<juce::ParameterAttachment> attachment; // last: its callback uses the members above
 };
 

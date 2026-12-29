@@ -117,14 +117,7 @@ justEqEditor::justEqEditor (justEqProcessor& p) : AudioProcessorEditor (&p), pro
     addAndMakeVisible (canvas);
     canvas.onSelectBand = [this] (int idx) { selectBand (idx); };
     canvas.onAddBand = [this] (BandShape sh, float hz, float db)
-    {
-        const int idx = proc.addBand (sh, hz, db, sh == BandShape::LowCut || sh == BandShape::HighCut ? 0.71f : 1.0f);
-        if (idx >= 0)
-        {
-            selectBand (idx);
-            if (page != Page::Band) showPage (Page::Band);
-        }
-    };
+    { addBand (sh, hz, db, shapeUsesSlope (sh) ? 0.71f : 1.0f); };
     canvas.onDeleteBand = [this] (int idx)
     {
         proc.deleteBand (idx);
@@ -158,11 +151,7 @@ justEqEditor::justEqEditor (justEqProcessor& p) : AudioProcessorEditor (&p), pro
         chip->setTooltip ("Select Band " + juce::String (i + 1));
         chip->setColour (juce::TextButton::buttonOnColourId, Palette::forBand (i));
         chip->setColour (juce::TextButton::textColourOnId, Palette::bgBottom);
-        chip->onClick = [this, i]
-        {
-            selectBand (i);
-            if (page != Page::Band) showPage (Page::Band);
-        };
+        chip->onClick = [this, i] { selectBand (i); };
         addChildComponent (*chip);
         bandChips[(std::size_t) i] = std::move (chip);
     }
@@ -171,25 +160,35 @@ justEqEditor::justEqEditor (justEqProcessor& p) : AudioProcessorEditor (&p), pro
     addBandChip.iconScale = 0.85f;
     addBandChip.onClick = [this]
     {
-        // Place new band in an uncrowded frequency slot
-        static constexpr float slots[12]{ 1000.0f, 250.0f, 3200.0f, 80.0f,    8000.0f, 500.0f,
-                                          1600.0f, 140.0f, 5500.0f, 12000.0f, 60.0f,   2200.0f };
-        int count = 0;
-        for (int i = 0; i < kMaxBands; ++i)
-            if (lastTel.params.bands[(std::size_t) i].active) ++count;
-        const int idx = proc.addBand (BandShape::Bell, slots[count % 12], 0.0f, 1.0f);
-        if (idx >= 0)
+        // Prefer a frequency away from existing nodes, even after deletions or dragging.
+        static constexpr float slots[]{ 1000, 250, 3200, 80, 8000, 500, 1600, 140, 5500, 12000, 60, 2200 };
+        const auto bands = proc.getTelemetry().params.bands;
+        float hz = slots[0], bestGap = 0.0f;
+        for (const auto slot : slots)
         {
-            selectBand (idx);
-            if (page != Page::Band) showPage (Page::Band);
+            float gap = 20.0f;
+            for (const auto& b : bands)
+                if (b.active) gap = std::min (gap, std::abs (std::log2 (slot / b.freqHz)));
+            if (gap > bestGap)
+            {
+                bestGap = gap;
+                hz = slot;
+            }
+            if (gap >= 0.5f) break;
         }
+        addBand (BandShape::Bell, hz, 0.0f, 1.0f);
     };
 
-    // ---- Band page controls (bound initially to band 0, rebound dynamically to selectedBand)
-    setupPill (emptyAddBandBtn, "Add Band", "Create Band 1 at 1 kHz", {});
-    emptyAddBandBtn.setVisible (false);
-    emptyAddBandBtn.onClick = [this] { addBandChip.triggerClick(); };
+    setupPill (quickAddButton, "Quick add", "Choose a starting curve without replacing other bands", Palette::accentTo);
+    quickAddButton.onClick = [this] { showPage (Page::Band); };
+    for (const auto& band : quickBands)
+    {
+        auto* b = quickButtons.add (new QuickBandButton (band, Palette::forBand (quickButtons.size())));
+        b->onClick = [this, band] { addBand (band.shape, band.hz, band.db, band.q); };
+        addChildComponent (*b);
+    }
 
+    // ---- Band page controls (bound initially to band 0, rebound dynamically to selectedBand)
     shapeMenu = std::make_unique<ChoiceMenu> (apvts, justEqProcessor::bandParamId (0, "shape"), "Shape");
     stereoMenu = std::make_unique<ChoiceMenu> (apvts, justEqProcessor::bandParamId (0, "stereo"), "Stereo");
     slopeMenu = std::make_unique<ChoiceMenu> (apvts, justEqProcessor::bandParamId (0, "slope"), "Slope");
@@ -236,9 +235,9 @@ justEqEditor::justEqEditor (justEqProcessor& p) : AudioProcessorEditor (&p), pro
     addChildComponent (bandDynAutoToggle);
     addChildComponent (bandBypassToggle);
 
-    kFreq = std::make_unique<Knob> (apvts, justEqProcessor::bandParamId (0, "freq"), "Freq", fmtHz, false);
+    kFreq = std::make_unique<Knob> (apvts, justEqProcessor::bandParamId (0, "freq"), "Frequency", fmtHz, false);
     kGain = std::make_unique<Knob> (apvts, justEqProcessor::bandParamId (0, "gain"), "Gain", fmtSignedDb, true);
-    kQ = std::make_unique<Knob> (apvts, justEqProcessor::bandParamId (0, "q"), "Q", fmtQ, false);
+    kQ = std::make_unique<Knob> (apvts, justEqProcessor::bandParamId (0, "q"), "Q / Width", fmtQ, false);
     kDynRange = std::make_unique<Knob> (
         apvts, justEqProcessor::bandParamId (0, "dyn_range"), "Dyn Range",
         [] (float v) { return std::fabs (v) < 0.05f ? juce::String ("Off") : fmtSignedDb (v); }, true);
@@ -246,7 +245,7 @@ justEqEditor::justEqEditor (justEqProcessor& p) : AudioProcessorEditor (&p), pro
         std::make_unique<Knob> (apvts, justEqProcessor::bandParamId (0, "dyn_thresh"), "Dyn Thresh", fmtDb1, false);
     for (auto* k : { kFreq.get(), kGain.get(), kQ.get(), kDynRange.get(), kDynThresh.get() })
     {
-        k->setTooltip ("Drag up/down (Shift = fine), double-click to reset, double-click value to type");
+        k->setTooltip ("Drag up/down (Shift = fine), double-click to reset, click the value to type");
         addChildComponent (*k);
     }
 
@@ -318,7 +317,7 @@ justEqEditor::justEqEditor (justEqProcessor& p) : AudioProcessorEditor (&p), pro
         false);
     for (auto* k : { kInputGain.get(), kOutputGain.get(), kGainScale.get(), kTame.get() })
     {
-        k->setTooltip ("Drag up/down (Shift = fine), double-click to reset, double-click value to type");
+        k->setTooltip ("Drag up/down (Shift = fine), double-click to reset, click the value to type");
         addChildComponent (*k);
     }
     kTame->setTooltip ("Tame: pull down resonances and harsh peaks across the whole track, up to this many dB, "
@@ -390,6 +389,12 @@ void justEqEditor::ensureValidSelection()
     if (selectedBand >= 0) rebindBandInspector (selectedBand);
 }
 
+void justEqEditor::addBand (BandShape shape, float hz, float gain, float q)
+{
+    const int idx = proc.addBand (shape, hz, gain, q);
+    if (idx >= 0) selectBand (idx);
+}
+
 void justEqEditor::selectBand (int bandIdx)
 {
     lastTel = proc.getTelemetry();
@@ -406,7 +411,8 @@ void justEqEditor::selectBand (int bandIdx)
     }
     for (int i = 0; i < kMaxBands; ++i)
         bandChips[(std::size_t) i]->setToggleState (i == selectedBand, juce::dontSendNotification);
-    showPage (page);
+    quickAddButton.setToggleState (false, juce::dontSendNotification);
+    showPage (Page::Band);
 }
 
 void justEqEditor::rebindBandInspector (int bandIdx)
@@ -454,23 +460,28 @@ void justEqEditor::showPage (Page pg)
 
     const bool hasBand =
         (selectedBand >= 0 && selectedBand < kMaxBands && lastTel.params.bands[(std::size_t) selectedBand].active);
-    const bool showBandControls = (pg == Page::Band && hasBand);
-    const bool showCutSlope =
-        showBandControls && (lastTel.params.bands[(std::size_t) selectedBand].shape == BandShape::LowCut ||
-                             lastTel.params.bands[(std::size_t) selectedBand].shape == BandShape::HighCut);
-
-    emptyAddBandBtn.setVisible (pg == Page::Band && !hasBand);
+    const bool canQuickAdd = pg == Page::Band && hasBand && addBandChip.isEnabled();
+    quickAddButton.setVisible (canQuickAdd);
+    if (!canQuickAdd) quickAddButton.setToggleState (false, juce::dontSendNotification);
+    const bool shortcuts = pg == Page::Band && (!hasBand || quickAddButton.getToggleState());
+    for (auto* button : quickButtons)
+        button->setVisible (shortcuts);
+    const bool showBandControls = pg == Page::Band && !shortcuts;
+    const auto shape = hasBand ? lastTel.params.bands[(std::size_t) selectedBand].shape : BandShape::Bell;
+    const bool gainControls = showBandControls && shapeUsesGain (shape);
     shapeMenu->setVisible (showBandControls);
     stereoMenu->setVisible (showBandControls);
-    slopeMenu->setVisible (showCutSlope);
+    slopeMenu->setVisible (showBandControls && shapeUsesSlope (shape));
     soloBandButton.setVisible (showBandControls);
     deleteBandButton.setVisible (showBandControls);
-    bandExtScToggle.setVisible (showBandControls);
-    bandDynAutoToggle.setVisible (showBandControls);
     bandBypassToggle.setVisible (showBandControls);
-    bandSpectralToggle.setVisible (showBandControls);
-    for (auto* k : { kFreq.get(), kGain.get(), kQ.get(), kDynRange.get(), kDynThresh.get() })
-        k->setVisible (showBandControls);
+    bandExtScToggle.setVisible (gainControls);
+    bandDynAutoToggle.setVisible (gainControls);
+    bandSpectralToggle.setVisible (gainControls);
+    kFreq->setVisible (showBandControls);
+    kQ->setVisible (showBandControls);
+    for (auto* k : { kGain.get(), kDynRange.get(), kDynThresh.get() })
+        k->setVisible (gainControls);
 
     profileMenu->setVisible (pg == Page::Ai);
     matchButton.setVisible (pg == Page::Ai);
@@ -623,7 +634,10 @@ void justEqEditor::resized()
             tabRow.removeFromLeft (5);
         }
     }
-    addBandChip.setBounds (tabRow.removeFromLeft (28).withSizeKeepingCentre (28, 26));
+    const bool empty = selectedBand < 0;
+    addBandChip.setButtonText (empty ? "Add Band" : "");
+    addBandChip.setBounds (tabRow.removeFromLeft (empty ? 114 : 28));
+    if (quickAddButton.isVisible()) quickAddButton.setBounds (tabRow.removeFromRight (102));
 
     // 5. Bottom Glass Card
     r.removeFromTop (12);
@@ -645,9 +659,11 @@ void justEqEditor::resized()
 
     if (page == Page::Band)
     {
-        if (emptyAddBandBtn.isVisible())
+        if (quickButtons[0]->isVisible())
         {
-            left (emptyAddBandBtn, emptyAddBandBtn.idealWidth (30));
+            auto row = card.reduced (0, 5);
+            for (int i = 0; i < quickButtons.size(); ++i)
+                quickButtons[i]->setBounds (row.removeFromLeft (row.getWidth() / (quickButtons.size() - i)));
         }
         else
         {
@@ -661,16 +677,21 @@ void justEqEditor::resized()
             soloBandButton.setBounds (header.removeFromRight (soloW).withSizeKeepingCentre (soloW, 30));
             header.removeFromRight (14);
             rightToggle (bandBypassToggle);
-            rightToggle (bandDynAutoToggle);
-            rightToggle (bandExtScToggle);
-            rightToggle (bandSpectralToggle);
+            if (bandDynAutoToggle.isVisible())
+            {
+                rightToggle (bandDynAutoToggle);
+                rightToggle (bandExtScToggle);
+                rightToggle (bandSpectralToggle);
+            }
         }
 
         auto knobRow = card.withTrimmedTop (8).withTrimmedBottom (8);
-        constexpr int cols = 5, gap = 18;
+        const int cols = kGain->isVisible() ? 5 : 2;
+        constexpr int gap = 18;
         const int knobW = (knobRow.getWidth() - gap * (cols - 1)) / cols;
         for (auto* k : { kFreq.get(), kGain.get(), kQ.get(), kDynRange.get(), kDynThresh.get() })
         {
+            if (!k->isVisible()) continue;
             k->setBounds (knobRow.removeFromLeft (knobW));
             knobRow.removeFromLeft (gap);
         }
@@ -700,7 +721,6 @@ void justEqEditor::resized()
         left (*tiltMenu, tiltMenu->idealWidth());
         left (*rangeMenu, rangeMenu->idealWidth());
         left (*characterMenu, characterMenu->idealWidth());
-        rightToggle (invertToggle);
 
         auto body = card.withTrimmedTop (8).withTrimmedBottom (8);
         constexpr int knobW = 120, gap = 12;
@@ -710,6 +730,9 @@ void justEqEditor::resized()
             body.removeFromLeft (gap);
         }
         outputInfoArea = body.withTrimmedLeft (8);
+        // Leave room for Resolution when Linear Phase adds a sixth menu to the header.
+        auto infoHeader = outputInfoArea.withHeight (24);
+        invertToggle.setBounds (infoHeader.removeFromRight (DashboardLookAndFeel::toggleWidth (invertToggle)));
     }
 }
 
@@ -762,14 +785,15 @@ void justEqEditor::timerCallback()
     for (int i = 0; i < kMaxBands; ++i)
         if (bandChips[(std::size_t) i]->isVisible() != ((activeMask & (1 << i)) != 0)) chipsOutOfSync = true;
 
-    const bool shapeCutChanged =
-        (page == Page::Band && selectedBand >= 0 && selectedBand < kMaxBands &&
-         lastTel.params.bands[(std::size_t) selectedBand].active &&
-         slopeMenu->isVisible() != (lastTel.params.bands[(std::size_t) selectedBand].shape == BandShape::LowCut ||
-                                    lastTel.params.bands[(std::size_t) selectedBand].shape == BandShape::HighCut));
+    bool shapeChanged = false;
+    if (shapeMenu->isVisible() && selectedBand >= 0)
+    {
+        const auto shape = lastTel.params.bands[(std::size_t) selectedBand].shape;
+        shapeChanged = slopeMenu->isVisible() != shapeUsesSlope (shape) || kGain->isVisible() != shapeUsesGain (shape);
+    }
 
     if (learnButton.getButtonText() != learnButtonText() || presetButton.getButtonText() != proc.presetName() ||
-        chipsOutOfSync || shapeCutChanged ||
+        chipsOutOfSync || shapeChanged ||
         (page == Page::Output && resolutionMenu->isVisible() != (lastTel.params.phaseMode == PhaseMode::LinearPhase)))
     {
         refreshControls();
@@ -884,14 +908,15 @@ void justEqEditor::paint (juce::Graphics& g)
         }
     }
 
-    // Empty Band card state
-    if (page == Page::Band && emptyAddBandBtn.isVisible())
+    if (quickButtons[0]->isVisible())
     {
-        auto body = cardArea.withTop (cardDividerY + 1).reduced (24, 10);
-        g.setFont (font (Weight::Regular, 13.5f));
+        auto h = cardArea.withHeight (42).reduced (24, 0);
+        g.setFont (font (Weight::SemiBold, 14.5f));
+        g.setColour (Palette::text);
+        g.drawText ("Quick add", h.removeFromLeft (108), juce::Justification::centredLeft);
+        g.setFont (font (Weight::Regular, 13.0f));
         g.setColour (Palette::dim);
-        g.drawText ("No active EQ bands yet. Double-click the spectrum above, click + Add Band, or press Learn.", body,
-                    juce::Justification::centred, true);
+        g.drawText ("Choose a starting curve, then drag its point to fine-tune.", h, juce::Justification::centredRight);
     }
 
     // Mix page header
@@ -951,20 +976,13 @@ void justEqEditor::paint (juce::Graphics& g)
 
         g.setFont (font (Weight::Regular, 12.5f));
         g.setColour (Palette::text.withAlpha (0.85f));
-        const juce::String line1 =
-            lastTel.params.phaseMode == PhaseMode::LinearPhase
-                ? ("Linear-phase FIR of the exact analog curves" + dot() + juce::String (lastTel.latencySamples) +
-                   " samples PDC" + dot() + "dynamics on zero-latency SVFs")
-            : lastTel.params.phaseMode == PhaseMode::NaturalPhase
-                ? ("64-bit TPT SVF" + dot() + "2x linear-phase oversampling (23 samples PDC, zero Nyquist cramping)")
-                : ("64-bit TPT SVF" + dot() +
-                   "analog-matched, cramp-free curves (0 samples PDC, click-free dynamic EQ)");
-        g.drawFittedText (line1, a.removeFromTop (24), juce::Justification::centredLeft, 2);
+        const auto phase = juce::String (phaseModeName (lastTel.params.phaseMode));
+        const auto latency = juce::String (lastTel.latencySamples) + " samples latency";
+        g.drawText (phase + dot() + latency, a.removeFromTop (24), juce::Justification::centredLeft);
 
-        g.setFont (font (Weight::Regular, 11.8f));
+        g.setFont (font (Weight::Regular, 12.5f));
         g.setColour (Palette::dim);
-        g.drawFittedText ("Use Gain Scale to dial back or exaggerate all active bands together, or Listen > Delta to "
-                          "audition your EQ moves in isolation.",
-                          a.removeFromTop (38), juce::Justification::topLeft, 3, 1.0f);
+        g.drawFittedText ("Gain Scale adjusts all boosts and cuts. Choose Listen > Delta to hear only what changed.",
+                          a.removeFromTop (40), juce::Justification::topLeft, 3, 1.0f);
     }
 }

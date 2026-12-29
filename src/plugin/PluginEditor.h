@@ -4,6 +4,7 @@
 #include "ui/EqCanvas.h"
 #include "ui/MixView.h"
 #include "ui/ParameterWidgets.h"
+#include "ui/QuickBandButton.h"
 #include "ui/Theme.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -42,6 +43,7 @@ private:
     void timerCallback() override;
     void refreshControls();
     void ensureValidSelection();
+    void addBand (justeq::BandShape, float hz, float gain, float q);
     void rebindBandInspector (int bandIdx);
     juce::String learnButtonText() const;
     void showPresetMenu();
@@ -90,7 +92,8 @@ private:
     justeq::ui::PillButton addBandChip{ {}, justeq::ui::icons::plus() };
 
     // Band page controls (rebound to selectedBand)
-    justeq::ui::PillButton emptyAddBandBtn{ "Add Band", justeq::ui::icons::plus() };
+    justeq::ui::PillButton quickAddButton{ "Quick add" };
+    juce::OwnedArray<justeq::ui::QuickBandButton> quickButtons;
     std::unique_ptr<justeq::ui::ChoiceMenu> shapeMenu, stereoMenu, slopeMenu;
     justeq::ui::PillButton soloBandButton{ "Solo", justeq::ui::icons::headphones() };
     justeq::ui::PillButton deleteBandButton{ {}, justeq::ui::icons::trash() };

@@ -136,6 +136,46 @@ int main (int argc, char** argv)
     pumpMs (100);
     snapshot (*editor, outDir.getChildFile ("1-idle.png"));
 
+    // Quick add uses the same undoable band insertion as the graph, never a whole preset.
+    {
+        auto* cut = findButton (*editor, "Cut rumble");
+        auto* mud = findButton (*editor, "Reduce mud");
+        auto* quick = findButton (*editor, "Quick add");
+        auto* canvas = findChild<justeq::ui::EqCanvas> (*editor);
+        auto* gain = findChild<justeq::ui::Knob> (*editor, [] (auto& k)
+                                                  { return k.getName() == justEqProcessor::bandParamId (0, "gain"); });
+        check (cut && mud && quick && canvas && gain && cut->isVisible() && !quick->isVisible(),
+               "Empty Band page offers quick starting curves");
+        if (cut && mud && quick && canvas && gain)
+        {
+            cut->triggerClick();
+            check (waitFor ([&] { return quick->isVisible() && canvas->getSelectedBand() == 0; }),
+                   "Quick add selects the new band");
+            const auto first = proc->getTelemetry().params.bands[0];
+            auto* slope = findMenu (*editor, justEqProcessor::bandParamId (0, "slope"));
+            check (first.active && first.shape == justeq::BandShape::LowCut && std::abs (first.freqHz - 75.0f) < 0.1f &&
+                       !gain->isVisible() && slope && slope->isVisible(),
+                   "Low Cut shows Slope instead of unsupported gain controls");
+            snapshot (*editor, outDir.getChildFile ("1b-low-cut.png"));
+            quick->triggerClick();
+            check (waitFor ([&] { return mud->isVisible(); }), "Quick add reopens without replacing the first band");
+            mud->triggerClick();
+            check (waitFor ([&] { return canvas->getSelectedBand() == 1 && gain->isVisible(); }),
+                   "Adding a Bell restores gain controls");
+            const auto bands = proc->getTelemetry().params.bands;
+            check (bands[0].active && bands[1].active && std::abs (bands[1].gainDb + 2.5f) < 0.01f &&
+                       std::abs (bands[1].freqHz - 300.0f) < 0.1f,
+                   "Reduce mud adds a 300 Hz cut alongside the first filter");
+            proc->undo();
+            check (waitFor ([&]
+                            { return canvas->getSelectedBand() == 0 && !proc->getTelemetry().params.bands[1].active; }),
+                   "Undo removes only the second shortcut");
+            proc->undo();
+            check (waitFor ([&] { return cut->isVisible() && !proc->getTelemetry().params.bands[0].active; }),
+                   "Undo restores the empty Band page");
+        }
+    }
+
     // Output page -> switch to Natural Phase and check exact 23-sample PDC
     findButton (*editor, "page Output")->triggerClick();
     pumpMs (40);
@@ -170,6 +210,10 @@ int main (int argc, char** argv)
         tame->setValueNotifyingHost (tame->convertTo0to1 (6.0f));
         pumpMs (60);
         const int withTame = proc->getLatencySamples();
+        auto* invert = dynamic_cast<juce::ToggleButton*> (findButton (*editor, "Invert"));
+        check (invert && invert->isVisible() &&
+                   invert->getWidth() >= justeq::ui::DashboardLookAndFeel::toggleWidth (*invert),
+               "Invert label fits when Linear Phase and Resolution are visible");
         snapshot (*editor, outDir.getChildFile ("7-output-page.png"));
         tame->setValueNotifyingHost (0.0f);
         pumpMs (60);

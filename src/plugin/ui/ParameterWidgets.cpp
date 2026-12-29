@@ -27,6 +27,7 @@ Knob::Knob (juce::AudioProcessorValueTreeState& apvts, const juce::String& param
     : label (std::move (labelText)), formatValue (std::move (formatter)), bipolar (bipolarFromZero)
 {
     setTitle (label);
+    setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
     setRepaintsOnMouseActivity (true);
 
     valueLabel.setJustificationType (juce::Justification::centred);
@@ -35,8 +36,9 @@ Knob::Knob (juce::AudioProcessorValueTreeState& apvts, const juce::String& param
     valueLabel.setColour (juce::Label::backgroundWhenEditingColourId, juce::Colours::black.withAlpha (0.35f));
     valueLabel.setColour (juce::Label::textWhenEditingColourId, BasePalette::text);
     valueLabel.setColour (juce::Label::outlineWhenEditingColourId, BasePalette::accentTo.withAlpha (0.6f));
-    valueLabel.setEditable (false, true, false);
-    valueLabel.setTooltip ("Double-click to type a value");
+    valueLabel.setEditable (true, true, false);
+    valueLabel.setMouseCursor (juce::MouseCursor::IBeamCursor);
+    valueLabel.setTooltip ("Click to type a value. Enter to apply, Esc to cancel.");
     valueLabel.onEditorShow = [this]
     {
         if (auto* ed = valueLabel.getCurrentTextEditor()) ed->setJustification (juce::Justification::centred);
@@ -135,8 +137,8 @@ void Knob::paint (juce::Graphics& g)
     valueLabel.setAlpha (alpha);
 
     const bool hot = isEnabled() && isMouseOverOrDragging();
-    g.setFont (labelFont());
-    g.setColour ((hot ? BasePalette::text : BasePalette::dim).withMultipliedAlpha (alpha));
+    g.setFont (font (Weight::SemiBold, 11.0f, 0.08f));
+    g.setColour ((hot ? BasePalette::text : BasePalette::dim.brighter (0.18f)).withMultipliedAlpha (alpha));
     g.drawText (label.toUpperCase(), getLocalBounds().removeFromTop (knobMetrics.labelHeight),
                 juce::Justification::centred, false);
 
@@ -197,8 +199,8 @@ void Knob::mouseDown (const juce::MouseEvent& e)
 {
     if (!isEnabled() || dragging) return;
     dragging = true;
-    dragStartNorm = param->convertTo0to1 (currentPlain);
-    dragStartY = e.position.y;
+    dragNorm = param->convertTo0to1 (currentPlain);
+    lastDragY = e.position.y;
     attachment->beginGesture();
     repaint();
 }
@@ -207,8 +209,10 @@ void Knob::mouseDrag (const juce::MouseEvent& e)
 {
     if (!dragging) return;
     const float pixelsForFullRange = e.mods.isShiftDown() ? 900.0f : 180.0f;
-    attachment->setValueAsPartOfGesture (
-        plainAt (dragStartNorm + (dragStartY - e.position.y) / pixelsForFullRange));
+    // Accumulate unsnapped deltas so pressing Shift partway through a drag never jumps the value.
+    dragNorm = juce::jlimit (0.0f, 1.0f, dragNorm + (lastDragY - e.position.y) / pixelsForFullRange);
+    lastDragY = e.position.y;
+    attachment->setValueAsPartOfGesture (plainAt (dragNorm));
 }
 
 void Knob::mouseDoubleClick (const juce::MouseEvent&)

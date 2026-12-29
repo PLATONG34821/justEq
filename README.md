@@ -20,8 +20,8 @@ Part of the **just** family alongside [justComp](https://github.com/PLATONG34821
 | Learning | Dynamic EQ | Smart Unmask (Ext SC) |
 |:---:|:---:|:---:|
 | <img src="docs/screenshots/2-learning.png" width="260" alt="Smart Learn listening to 15 seconds of audio"> | <img src="docs/screenshots/4-dynamic-eq.png" width="260" alt="Dynamic EQ sculpting with live moving gain curves"> | <img src="docs/screenshots/5-unmask-sc.png" width="260" alt="External Sidechain collision radar and Smart Unmask"> |
-| **AI** | **Output** | **Init** |
-| <img src="docs/screenshots/6-ai-page.png" width="260" alt="AI page showing source, intensity, explanation and Match Reference"> | <img src="docs/screenshots/7-output-page.png" width="260" alt="Output page with Linear Phase, Listen, Tilt, Scale, Character and Gain Scale"> | <img src="docs/screenshots/1-idle.png" width="260" alt="Clean idle spectrum ready for editing or Smart Learn"> |
+| **AI** | **Output** | **Quick add** |
+| <img src="docs/screenshots/6-ai-page.png" width="260" alt="AI page showing source, intensity, explanation and Match Reference"> | <img src="docs/screenshots/7-output-page.png" width="260" alt="Output page with Linear Phase, Listen, Tilt, Scale, Character and Gain Scale"> | <img src="docs/screenshots/1-idle.png" width="260" alt="Quick add starting curves for rumble, warmth, mud, presence and air"> |
 | **Unmask vs another track** | **Spectral band** | **Mix** |
 | <img src="docs/screenshots/8-unmask-instance.png" width="260" alt="Smart Unmask against another justEq instance, its spectrum dashed"> | <img src="docs/screenshots/9-spectral-band.png" width="260" alt="A Spectral band pulling down a resonance"> | <img src="docs/screenshots/10-mix-page.png" width="260" alt="Mix page listing other justEq tracks and where they collide"> |
 
@@ -54,13 +54,14 @@ Intel Macs are not supported. Tested justEq in another DAW or setup? Share your 
 
 ## How to use
 
-1. **Insert justEq on a track** and start playback.
-2. **Click Learn** in the top bar. After 15 seconds of audio (or click **Finish** after 3 seconds), open the **AI** tab to inspect what it heard, scale the result with **Intensity**, or pick a **Source** manually and re-learn.
+1. **Insert justEq on a track** and start playback. For manual adjustments, choose a [Quick add](docs/screenshots/1-idle.png) curve such as [Cut rumble](docs/screenshots/1b-low-cut.png) or **Reduce mud**. Each click adds one editable band, leaving your other bands intact. Use **Undo** to remove just that change.
+2. **For an automatic starting point, click Learn** in the top bar. After 15 seconds of audio (or click **Finish** after 3 seconds), open the **AI** tab to inspect what it heard, scale the result with **Intensity**, or pick a **Source** manually and re-learn.
 3. **Smart Unmask:** route a competing track (such as lead vocal or kick) into the sidechain, or choose another justEq instance under **Unmask vs** on the **AI** tab. Collisions glow warm amber on the spectrum; click **Learn** while both tracks play to carve dynamic cuts.
 4. **Match Reference:** on the **AI** tab after **Learn**, click **Match Reference** and pick a reference audio file to match its overall spectral balance.
 5. **Edit bands on the spectrum:** double-click anywhere on the spectrum to create a band (auto-selects Low/High Cut, Shelf, or Bell by position), and polish the sound by enabling **Auto-Gain** in the top bar for loudness-matched A/B checks, switching to **Natural Phase** or **Linear Phase** and **Character** on the **Output** tab, using **Spectral** or **Tame** for moving resonances, or checking cross-track clashes on the **Mix** tab.
 
 **Quick tips:**
+- Click a point on the graph to open its Band controls. Click a knob value once to type (`Enter` to apply, `Esc` to cancel), or double-click the knob itself to reset it.
 - Drag nodes for Freq/Gain (**Shift** + drag for fine control) or **Alt+drag** to adjust **Dyn Range**.
 - Scroll over a node to adjust **Q** or **Slope**, double-click a node to toggle bypass, or right-click for **Shape**, **Stereo** placement, **Band Solo**, and **Delete**.
 
