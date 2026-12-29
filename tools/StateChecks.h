@@ -105,3 +105,27 @@ void checkStateSanitation (Processor& proc, const juce::String& id)
     check (ok, "State restore clamps, rejects NaN/duplicate/non-numeric, and defaults missing parameters");
     proc.setStateInformation (saved.getData(), (int) saved.getSize());
 }
+
+template <typename Processor>
+void checkPresetSave (Processor& proc, const juce::File& file)
+{
+    // A directory is not a writable preset file, even when its parent is writable.
+    const auto directory = file.getParentDirectory().getNonexistentChildFile ("blocked-preset", "");
+    const auto previousName = proc.presetName();
+    const auto previousProgram = proc.getCurrentProgram();
+    if (directory.createDirectory())
+    {
+        check (!proc.saveUserPreset (directory) && proc.presetName() == previousName &&
+                   proc.getCurrentProgram() == previousProgram,
+               "Failed preset write preserves the selected name and host program");
+        directory.deleteFile();
+    }
+    else
+        check (false, "Create a directory for the preset write failure check");
+
+    check (proc.saveUserPreset (file), "User preset saved to " + file.getFileName());
+    const auto xml = juce::XmlDocument::parse (file);
+    check (xml != nullptr && xml->getStringAttribute ("presetName") == file.getFileNameWithoutExtension() &&
+               proc.presetName() == file.getFileNameWithoutExtension(),
+           "Saved XML and current selection use the new preset name");
+}

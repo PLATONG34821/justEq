@@ -21,6 +21,7 @@ justeq_license("${signalsmith-linear_SOURCE_DIR}/LICENSE.txt" Signalsmith-Linear
 # ---------------------------------------------------------------- core: real-time DSP + analyzer + AI
 justeq_add_core(
     src/core/EqEngine.cpp
+    src/core/EqFilterDesign.cpp
     src/core/FeatureAnalyzer.cpp
     src/core/Analyzer.cpp
     src/core/AiEngine.cpp
@@ -32,6 +33,12 @@ target_link_libraries(justeq_core PUBLIC Threads::Threads signalsmith-linear PRI
 # ---------------------------------------------------------------- the plug-in (VST3, plus AU on macOS)
 set(JUSTEQ_PLUGIN_SOURCES
     src/plugin/PluginProcessor.cpp
+    src/plugin/ParameterLayout.cpp
+    src/plugin/SmartLearn.cpp
+    src/plugin/ReferenceMatch.cpp
+    src/plugin/ProcessorState.cpp
+    src/plugin/Presets.cpp
+    src/plugin/Telemetry.cpp
     src/plugin/PluginEditor.cpp
     src/plugin/ui/ThemeCore.cpp
     src/plugin/ui/ThemeButtons.cpp
@@ -51,6 +58,12 @@ justeq_add_plugin(
 
 # ---------------------------------------------------------------- developer tests and tools
 justeq_add_tool(justeq_selftest tools/selftest.cpp)
+target_sources(justeq_selftest PRIVATE
+    tools/selftest/Filters.cpp
+    tools/selftest/Dynamics.cpp
+    tools/selftest/Routing.cpp
+    tools/selftest/Learning.cpp
+    tools/selftest/Regressions.cpp)
 justeq_add_uitest(SOURCES ${JUSTEQ_PLUGIN_SOURCES} MODULES ${JUSTEQ_PLUGIN_MODULES})
 justeq_add_host_test(justeq_host_test AU_ID aufx,Je01,Cvtl SOURCES tools/host_test.cpp)
 # justEq's own DAW checks (latency per mode, PDC null, Linear Phase edits, shared spectra across processes).

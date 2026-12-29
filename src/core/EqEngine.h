@@ -334,6 +334,7 @@ private:
         void reset();
     };
 
+    void updateSoloFilter (int soloIdx);
     void updateBandFilter (BandState& bs, const BandParams& bp, double effectiveGainDb, double rate);
     void processBandsAtRate (double& l, double& r, double scL, double scR, double rate, bool hasExtSc, double dynSmooth,
                              double autoBaseAlpha, bool dynamicOnly = false);

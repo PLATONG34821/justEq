@@ -6,6 +6,7 @@
 #include "../io/InstanceShare.h"
 #include "../io/UpdateCheck.h"
 #include "MessageBridge.h"
+#include "PresetSelection.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
@@ -166,7 +167,7 @@ public:
 
     // Factory presets exposed as host programs; program 0 is "Init".
     int getNumPrograms() override;
-    int getCurrentProgram() override { return std::max (0, currentProgram); }
+    int getCurrentProgram() override { return std::max (0, currentPreset.program); }
     void setCurrentProgram (int index) override;
     void selectFactoryPreset (int index);
     const juce::String getProgramName (int index) override;
@@ -179,7 +180,7 @@ public:
     juce::String presetName() const
     {
         const juce::ScopedLock sl (stateLock);
-        return currentPresetName;
+        return currentPreset.name;
     }
 
     void getStateInformation (juce::MemoryBlock&) override;
@@ -225,7 +226,7 @@ private:
     void applyStateXml (const juce::XmlElement& xml, bool snapDsp);
     void restoreLearnedFromTree (const juce::ValueTree& tree, bool keepLearnAudio);
 
-    int currentProgram = 0;
+    justeq::PresetSelection currentPreset;
     int activeAbSlot = 0;
     std::array<std::unique_ptr<juce::XmlElement>, 2> abSlots{};
 
@@ -325,7 +326,6 @@ private:
     // Warning hysteresis (message thread)
     int warnHoldTicks = 0;
     Warning heldWarning;
-    juce::String currentPresetName{ "Init" };
     std::atomic<int> suppressIntensityCallback{ 0 };
     juce::SharedResourcePointer<justeq::UpdateCheck> updates;
     justeq::MessageBridge messageBridge;

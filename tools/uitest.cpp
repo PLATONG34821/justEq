@@ -340,7 +340,7 @@ int main (int argc, char** argv)
                                 .getChildFile ("uitest.jeqpreset");
     if (isolatedRoot != juce::File())
         check (userPreset.isAChildOf (isolatedRoot), "Default user presets stay inside JUSTEQ_DATA_DIR");
-    check (proc->saveUserPreset (userPreset), "User preset saved to " + userPreset.getFileName());
+    checkPresetSave (*proc, userPreset);
     proc->selectFactoryPreset (0); // Init
     pumpMs (40);
     check (!proc->getTelemetry().params.bands[0].active, "Init preset resets all bands to inactive");
