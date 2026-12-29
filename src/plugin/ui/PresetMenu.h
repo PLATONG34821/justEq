@@ -32,7 +32,7 @@ void showPresetMenu (juce::PopupMenu menu, juce::Component& editor, juce::Button
                 juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, proc.getName(), message,
                                                         {}, safe.getComponent());
             };
-            auto finish = [safe, &refresh]
+            auto finish = [safe, refresh]
             {
                 if (safe && refresh) refresh();
             };

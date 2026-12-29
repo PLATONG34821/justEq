@@ -1,3 +1,4 @@
+#include "EditorChecks.h"
 #include "UiTest.h"
 #include "StateChecks.h"
 using namespace justtest;
@@ -24,18 +25,6 @@ using namespace justtest;
 
 namespace
 {
-
-
-
-
-
-// UI state follows the editor's timers; slow CI runners need longer than a fixed pump
-
-
-
-
-
-
 justeq::ui::ChoiceMenu* findMenu (juce::Component& parent, const juce::String& paramId)
 {
     return findChild<justeq::ui::ChoiceMenu> (parent,
@@ -121,6 +110,7 @@ int main (int argc, char** argv)
 
     juce::ScopedJuceInitialiser_GUI gui;
     checkWaitHelpers();
+    checkEditorControls ({ "Band", "AI", "Mix", "Output" });
     const juce::File outDir = juce::File::getCurrentWorkingDirectory().getChildFile (juce::String::fromUTF8 (argv[1]));
     outDir.createDirectory();
 

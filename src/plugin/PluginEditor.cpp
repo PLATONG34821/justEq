@@ -27,91 +27,24 @@ justEqEditor::justEqEditor (justEqProcessor& p) : AudioProcessorEditor (&p), pro
     setLookAndFeel (&lnf);
     auto& apvts = proc.parameters();
 
-    // ---- Top bar
-    setupPill (presetButton, "Presets", "Factory presets, your presets, and Save Preset...", {});
-    presetButton.onClick = [this] { showPresetMenu(); };
-
-    setupPill (undoButton, "Undo", "Undo last EQ or Smart Learn change", {});
-    undoButton.onClick = [this]
-    {
-        proc.undo();
-        refreshControls();
-    };
-    setupPill (redoButton, "Redo", "Redo parameter change", {});
-    redoButton.onClick = [this]
-    {
-        proc.redo();
-        refreshControls();
-    };
-
-    setupPill (abButton, "A/B", "Toggle between A and B comparison slots", Palette::accentTo);
-    abButton.setClickingTogglesState (false);
-    abButton.onClick = [this]
-    {
-        proc.toggleAbSlot();
-        refreshControls();
-    };
-
-    setupPill (copyAbButton, "Copy A/B", "Copy the active slot into the other comparison slot", {});
-    copyAbButton.onClick = [this]
-    {
-        proc.copyAbSlot();
-        refreshControls();
-    };
-
-    learnButton.setName ("Learn");
-    learnButton.setTitle ("AI Learn");
-    learnButton.setTooltip (
-        "Smart Learn: listens to 15 s of audio and shapes your track (or carves Ext-SC collisions automatically). "
-        "Press Finish after 3 s to apply early.");
-    learnButton.onClick = [this]
-    {
-        if (!proc.isLearning())
-            proc.startLearn();
-        else if (proc.canFinishLearn())
-            proc.finishLearn();
-        else
-            proc.cancelLearn();
-    };
-    addAndMakeVisible (learnButton);
-
-    setupPill (autoGainButton, "Auto-Gain", "Closed-loop BS.1770 loudness compensation", Palette::accentTo);
+    topBar.attach (*this, { .undoTip = "Undo last EQ or Smart Learn change",
+                            .learnTip = "Smart Learn: listens to 15 s of audio and shapes your track (or carves Ext-SC "
+                                        "collisions automatically). "
+                                        "Press Finish after 3 s to apply early.",
+                            .bypassTip = "Unity bypass (click-free, phase-aligned)",
+                            .openPresets = [this] { showPresetMenu(); },
+                            .refresh = [this] { refreshControls(); },
+                            .stepPreset = {} });
+    setupPill (*this, autoGainButton, "Auto-Gain", "Closed-loop BS.1770 loudness compensation", Palette::accentTo);
     autoGainAttachment = std::make_unique<juce::ButtonParameterAttachment> (*apvts.getParameter ("auto_gain"),
                                                                             autoGainButton, apvts.undoManager);
 
-    setupPill (bypassButton, "Bypass", "Unity bypass (click-free, phase-aligned)", Palette::warn);
-    bypassAttachment = std::make_unique<juce::ButtonParameterAttachment> (*apvts.getParameter ("bypass"), bypassButton,
-                                                                          apvts.undoManager);
-
-    // ---- Readout alert / update pills
-    setupPill (warningButton, "Warning", "A problem worth fixing; click to apply the suggested fix", {});
-    warningButton.setColour (juce::TextButton::buttonColourId, Palette::warn.withAlpha (0.22f));
-    warningButton.setColour (juce::TextButton::textColourOffId, Palette::text);
-    warningButton.setVisible (false);
-    warningButton.onClick = [this]
-    {
-        proc.applyWarningFix (warning);
-        warning = {};
-        warningButton.setVisible (false);
-        ensureValidSelection();
-        resized();
-        repaint (readoutArea);
-        refreshControls();
-    };
-
-    setupPill (updateButton, "Update", "A newer justEq is out: opens the download page", {});
-    updateButton.setVisible (false);
-    updateButton.onClick = [this]
-    {
-        const auto v = proc.newerVersion();
-        justeq::UpdateCheck::dismiss (v);
-        lastCheckedUpdateVersion = v;
-        cachedUpdateDismissed = true;
-        justeq::UpdateCheck::releasePage().launchInDefaultBrowser();
-        updateButton.setVisible (false);
-        resized();
-    };
-    proc.startUpdateCheck();
+    alerts.attach (*this,
+                   [this] (const justEqProcessor::Warning& warning)
+                   {
+                       proc.applyWarningFix (warning);
+                       refreshControls(); // A low-cut fix can create a new band.
+                   });
 
     // ---- Hero Canvas
     addAndMakeVisible (canvas);
@@ -132,17 +65,9 @@ justEqEditor::justEqEditor (justEqProcessor& p) : AudioProcessorEditor (&p), pro
         refreshControls();
     };
 
-    // ---- Page tabs + active band chips
-    // Tab order on screen: Band, AI, Mix, Output (Page enum values stay stable)
-    static const char* pageNames[4]{ "Band", "AI", "Output", "Mix" };
-    for (int i = 0; i < 4; ++i)
-    {
-        auto t = std::make_unique<TabButton> (pageNames[i]);
-        t->setName (juce::String ("page ") + pageNames[i]);
-        t->onClick = [this, i] { showPage ((Page) i); };
-        addAndMakeVisible (*t);
-        pageTabs[(std::size_t) i] = std::move (t);
-    }
+    pageTabs.attach (*this, "page ",
+                     { { Page::Band, "Band" }, { Page::Ai, "AI" }, { Page::Mix, "Mix" }, { Page::Output, "Output" } },
+                     [this] (Page pg) { showPage (pg); });
 
     for (int i = 0; i < kMaxBands; ++i)
     {
@@ -156,7 +81,7 @@ justEqEditor::justEqEditor (justEqProcessor& p) : AudioProcessorEditor (&p), pro
         bandChips[(std::size_t) i] = std::move (chip);
     }
 
-    setupPill (addBandChip, "Add Band", "Add a new EQ band (or double-click anywhere on the spectrum)", {});
+    setupPill (*this, addBandChip, "Add Band", "Add a new EQ band (or double-click anywhere on the spectrum)", {});
     addBandChip.iconScale = 0.85f;
     addBandChip.onClick = [this]
     {
@@ -179,7 +104,8 @@ justEqEditor::justEqEditor (justEqProcessor& p) : AudioProcessorEditor (&p), pro
         addBand (BandShape::Bell, hz, 0.0f, 1.0f);
     };
 
-    setupPill (quickAddButton, "Quick add", "Choose a starting curve without replacing other bands", Palette::accentTo);
+    setupPill (*this, quickAddButton, "Quick add", "Choose a starting curve without replacing other bands",
+               Palette::accentTo);
     quickAddButton.onClick = [this] { showPage (Page::Band); };
     for (const auto& band : quickBands)
     {
@@ -199,7 +125,7 @@ justEqEditor::justEqEditor (justEqProcessor& p) : AudioProcessorEditor (&p), pro
     addChildComponent (*stereoMenu);
     addChildComponent (*slopeMenu);
 
-    setupPill (soloBandButton, "Solo Band", "Audition this band's frequency range", Palette::warn);
+    setupPill (*this, soloBandButton, "Solo Band", "Audition this band's frequency range", Palette::warn);
     soloBandButton.setClickingTogglesState (false);
     soloBandButton.setVisible (false);
     soloBandButton.onClick = [this]
@@ -211,7 +137,7 @@ justEqEditor::justEqEditor (justEqProcessor& p) : AudioProcessorEditor (&p), pro
         }
     };
 
-    setupPill (deleteBandButton, "Delete Band", "Remove the selected EQ band", {});
+    setupPill (*this, deleteBandButton, "Delete Band", "Remove the selected EQ band", {});
     deleteBandButton.setVisible (false);
     deleteBandButton.onClick = [this]
     {
@@ -265,13 +191,12 @@ justEqEditor::justEqEditor (justEqProcessor& p) : AudioProcessorEditor (&p), pro
     profileMenu->setTooltip ("What Smart Learn should assume it is hearing (Auto classifies it from audio)");
     addChildComponent (*profileMenu);
 
-    setupPill (matchButton, "Match Reference",
-               "Pick a reference track: after Learn, justEq fits editable parametric bands to match its tonal curve",
-               {});
-    matchButton.setVisible (false);
-    matchButton.onClick = [this] { chooseReference(); };
+    learnPanel.attach (
+        *this, proc,
+        "Pick a reference track: after Learn, justEq fits editable parametric bands to match its tonal curve",
+        "Choose a reference audio file", [this] { refreshControls(); });
 
-    setupPill (unmaskTargetButton, "Unmask Target",
+    setupPill (*this, unmaskTargetButton, "Unmask Target",
                "Smart Unmask target: carve against the External Sidechain, or against another justEq instance "
                "(no sidechain routing needed). Then press Learn while both tracks play.",
                {});
@@ -306,7 +231,7 @@ justEqEditor::justEqEditor (justEqProcessor& p) : AudioProcessorEditor (&p), pro
     addChildComponent (*tiltMenu);
     addChildComponent (*rangeMenu);
 
-    setupToggle (invertToggle, "invert", "Flip every band's boost/cut polarity and dynamic direction",
+    setupToggle (*this, apvts, invertToggle, "invert", "Flip every band's boost/cut polarity and dynamic direction",
                  invertAttachment);
 
     kInputGain = std::make_unique<Knob> (apvts, "input_gain", "Input", fmtSignedDb, true);
@@ -339,36 +264,6 @@ justEqEditor::~justEqEditor()
     proc.setSoloBand (-1);
     proc.removeChangeListener (this);
     setLookAndFeel (nullptr);
-}
-
-void justEqEditor::setupPill (PillButton& b, const juce::String& name, const juce::String& tooltip,
-                              juce::Colour onColour)
-{
-    b.setName (name);
-    b.setTitle (name);
-    b.setTooltip (tooltip);
-    if (onColour != juce::Colour())
-    {
-        b.setClickingTogglesState (true);
-        b.setColour (juce::TextButton::buttonOnColourId, onColour);
-        b.setColour (juce::TextButton::textColourOnId, Palette::bgBottom);
-    }
-    addAndMakeVisible (b);
-}
-
-void justEqEditor::setupToggle (juce::ToggleButton& t, const char* paramId, const juce::String& tooltip,
-                                std::unique_ptr<juce::ButtonParameterAttachment>& att)
-{
-    t.setName (t.getButtonText());
-    t.setTooltip (tooltip);
-    addChildComponent (t);
-    att = std::make_unique<juce::ButtonParameterAttachment> (*proc.parameters().getParameter (paramId), t,
-                                                             proc.parameters().undoManager);
-}
-
-juce::String justEqEditor::learnButtonText() const
-{
-    return !proc.isLearning() ? "Learn" : proc.canFinishLearn() ? "Finish" : "Cancel";
 }
 
 void justEqEditor::ensureValidSelection()
@@ -453,8 +348,7 @@ void justEqEditor::rebindBandInspector (int bandIdx)
 void justEqEditor::showPage (Page pg)
 {
     page = pg;
-    for (int i = 0; i < 4; ++i)
-        pageTabs[(std::size_t) i]->setToggleState ((int) pg == i, juce::dontSendNotification);
+    pageTabs.setSelected (pg);
     mixView.setVisible (pg == Page::Mix);
     if (pg == Page::Mix) mixView.update (proc.mixSnapshot(), proc.getUnmaskPeer());
 
@@ -484,7 +378,7 @@ void justEqEditor::showPage (Page pg)
         k->setVisible (gainControls);
 
     profileMenu->setVisible (pg == Page::Ai);
-    matchButton.setVisible (pg == Page::Ai);
+    learnPanel.matchButton.setVisible (pg == Page::Ai);
     unmaskTargetButton.setVisible (pg == Page::Ai);
     kIntensity->setVisible (pg == Page::Ai);
 
@@ -500,30 +394,6 @@ void justEqEditor::showPage (Page pg)
 
     resized();
     repaint();
-}
-
-void justEqEditor::chooseReference()
-{
-    juce::Component::SafePointer<justEqEditor> safe (this);
-    referenceChooser = std::make_unique<juce::FileChooser> ("Choose a reference audio file", juce::File(),
-                                                            "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg");
-    referenceChooser->launchAsync (
-        juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-        [safe] (const juce::FileChooser& fc)
-        {
-            if (safe == nullptr || !fc.getResult().existsAsFile()) return;
-            safe->proc.matchReferenceAsync (
-                fc.getResult(),
-                [safe] (const juce::String& msg)
-                {
-                    if (safe == nullptr) return;
-                    safe->ensureValidSelection();
-                    safe->refreshControls();
-                    if (!msg.startsWith ("Matched "))
-                        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon,
-                                                                "Match Reference", msg, {}, safe.getComponent());
-                });
-        });
 }
 
 juce::String justEqEditor::unmaskTargetText() const
@@ -568,49 +438,24 @@ void justEqEditor::showPresetMenu()
     for (int i = 0; i < proc.getNumPrograms(); ++i)
         menu.addItem (1 + i, proc.getProgramName (i), true, proc.getProgramName (i) == proc.presetName());
 
-    justeq::ui::showPresetMenu (std::move (menu), *this, presetButton, proc, presetChooser,
-        "jeqpreset", "My EQ.jeqpreset", [this] { ensureValidSelection(); refreshControls(); });
+    justeq::ui::showPresetMenu (std::move (menu), *this, topBar.presetAnchor(), proc, presetChooser, "jeqpreset",
+                                "My EQ.jeqpreset",
+                                [this]
+                                {
+                                    ensureValidSelection();
+                                    refreshControls();
+                                });
 }
 
 void justEqEditor::resized()
 {
     auto r = getLocalBounds().reduced (margin, 0).withTrimmedTop (12).withTrimmedBottom (16);
 
-    // 1. Top bar
-    auto top = r.removeFromTop (40);
-    wordmarkArea = wordmarkBounds ("Eq", top, getWidth() / 2);
-
-    bypassButton.setBounds (top.removeFromRight (40).withSizeKeepingCentre (40, 40));
-    top.removeFromRight (8);
-    const int autoW = autoGainButton.idealWidth (40);
-    autoGainButton.setBounds (top.removeFromRight (autoW).withSizeKeepingCentre (autoW, 40));
-    top.removeFromRight (8);
-    const int learnW = std::max (98, learnButton.idealWidth (40));
-    learnButton.setBounds (top.removeFromRight (learnW).withSizeKeepingCentre (learnW, 40));
-
-    const int leftAvail = wordmarkArea.getX() - top.getX() - 12;
-    constexpr int utilH = 34;
-    const int presetW = juce::jlimit (106, std::max (106, leftAvail - 186), presetButton.idealWidth (40));
-    presetButton.setBounds (top.removeFromLeft (presetW).withSizeKeepingCentre (presetW, 40));
-    top.removeFromLeft (8);
-    undoButton.setBounds (top.removeFromLeft (utilH).withSizeKeepingCentre (utilH, utilH));
-    top.removeFromLeft (4);
-    redoButton.setBounds (top.removeFromLeft (utilH).withSizeKeepingCentre (utilH, utilH));
-    top.removeFromLeft (6);
-    abButton.setBounds (top.removeFromLeft (40).withSizeKeepingCentre (40, utilH));
-    top.removeFromLeft (4);
-    copyAbButton.setBounds (top.removeFromLeft (52).withSizeKeepingCentre (52, utilH));
+    topBar.layout (r.removeFromTop (40), autoGainButton);
 
     // 2. Readout strip
     r.removeFromTop (12);
-    readoutArea = r.removeFromTop (22);
-    if (warningButton.isVisible())
-        warningButton.setBounds (
-            readoutArea.removeFromRight (std::min (readoutArea.getWidth() / 2 + 60, warningButton.idealWidth (22))));
-    else if (updateButton.isVisible())
-        updateButton.setBounds (
-            readoutArea.removeFromRight (std::min (readoutArea.getWidth() / 2, updateButton.idealWidth (22))));
-
+    readoutArea = alerts.layout (r.removeFromTop (22));
     // 3. Full-width Hero EQ Canvas
     r.removeFromTop (8);
     canvas.setBounds (r.removeFromTop (264));
@@ -618,13 +463,7 @@ void justEqEditor::resized()
     // 4. Tabs + Active Band Chips row
     r.removeFromTop (14);
     auto tabRow = r.removeFromTop (30);
-    tabsBox = tabRow.removeFromLeft (360);
-    {
-        auto t = tabsBox;
-        const int w = t.getWidth() / 4;
-        for (int pg : { 0, 1, 3, 2 }) // Band, AI, Mix, Output
-            pageTabs[(std::size_t) pg]->setBounds (pg == 2 ? t : t.removeFromLeft (w));
-    }
+    pageTabs.layout (tabRow.removeFromLeft (360));
     tabRow.removeFromLeft (14);
     for (int i = 0; i < kMaxBands; ++i)
     {
@@ -641,22 +480,9 @@ void justEqEditor::resized()
 
     // 5. Bottom Glass Card
     r.removeFromTop (12);
-    cardArea = r;
-    auto card = r.reduced (18, 0);
-    auto header = card.removeFromTop (42).withSizeKeepingCentre (card.getWidth(), 30);
-    cardDividerY = cardArea.getY() + 42;
-
-    auto left = [&header] (juce::Component& c, int w)
-    {
-        c.setBounds (header.removeFromLeft (w));
-        header.removeFromLeft (8);
-    };
-    auto rightToggle = [&header] (juce::ToggleButton& t)
-    {
-        t.setBounds (header.removeFromRight (DashboardLookAndFeel::toggleWidth (t)));
-        header.removeFromRight (16);
-    };
-
+    panel.layout (r);
+    auto& header = panel.header;
+    const auto card = panel.body;
     if (page == Page::Band)
     {
         if (quickButtons[0]->isVisible())
@@ -667,21 +493,21 @@ void justEqEditor::resized()
         }
         else
         {
-            left (*shapeMenu, shapeMenu->idealWidth());
-            left (*stereoMenu, stereoMenu->idealWidth());
-            if (slopeMenu->isVisible()) left (*slopeMenu, slopeMenu->idealWidth());
+            panel.menu (*shapeMenu);
+            panel.menu (*stereoMenu);
+            if (slopeMenu->isVisible()) panel.menu (*slopeMenu);
 
             deleteBandButton.setBounds (header.removeFromRight (30).withSizeKeepingCentre (30, 30));
             header.removeFromRight (8);
             const int soloW = soloBandButton.idealWidth (30);
             soloBandButton.setBounds (header.removeFromRight (soloW).withSizeKeepingCentre (soloW, 30));
             header.removeFromRight (14);
-            rightToggle (bandBypassToggle);
+            panel.toggle (bandBypassToggle);
             if (bandDynAutoToggle.isVisible())
             {
-                rightToggle (bandDynAutoToggle);
-                rightToggle (bandExtScToggle);
-                rightToggle (bandSpectralToggle);
+                panel.toggle (bandDynAutoToggle);
+                panel.toggle (bandExtScToggle);
+                panel.toggle (bandSpectralToggle);
             }
         }
 
@@ -702,8 +528,8 @@ void justEqEditor::resized()
     }
     else if (page == Page::Ai)
     {
-        left (*profileMenu, profileMenu->idealWidth());
-        matchButton.setBounds (header.removeFromRight (matchButton.idealWidth (30)));
+        panel.menu (*profileMenu);
+        learnPanel.matchButton.setBounds (header.removeFromRight (learnPanel.matchButton.idealWidth (30)));
         header.removeFromRight (8);
         unmaskTargetButton.setBounds (
             header.removeFromRight (std::min (header.getWidth(), unmaskTargetButton.idealWidth (30))));
@@ -711,16 +537,16 @@ void justEqEditor::resized()
         auto body = card.withTrimmedTop (8).withTrimmedBottom (8);
         kIntensity->setBounds (body.removeFromLeft (132));
         body.removeFromLeft (18);
-        aiStatusArea = body;
+        learnPanel.resultArea = body;
     }
     else
     {
-        left (*phaseMenu, phaseMenu->idealWidth());
-        if (resolutionMenu->isVisible()) left (*resolutionMenu, resolutionMenu->idealWidth());
-        left (*listenMenu, listenMenu->idealWidth());
-        left (*tiltMenu, tiltMenu->idealWidth());
-        left (*rangeMenu, rangeMenu->idealWidth());
-        left (*characterMenu, characterMenu->idealWidth());
+        panel.menu (*phaseMenu);
+        if (resolutionMenu->isVisible()) panel.menu (*resolutionMenu);
+        panel.menu (*listenMenu);
+        panel.menu (*tiltMenu);
+        panel.menu (*rangeMenu);
+        panel.menu (*characterMenu);
 
         auto body = card.withTrimmedTop (8).withTrimmedBottom (8);
         constexpr int knobW = 120, gap = 12;
@@ -741,21 +567,8 @@ void justEqEditor::refreshControls()
     lastTel = proc.getTelemetry();
     ensureValidSelection();
 
-    const bool learning = proc.isLearning();
-    learnButton.setButtonText (learnButtonText());
-    learnButton.setIcon (learning && !proc.canFinishLearn() ? icons::close() : icons::sparkle());
-    learnButton.setColour (juce::TextButton::buttonColourId,
-                           learning ? juce::Colours::white.withAlpha (0.14f) : Palette::text);
-    learnButton.setColour (juce::TextButton::textColourOffId, learning ? Palette::text : Palette::bgBottom);
-
-    presetButton.setButtonText (proc.presetName());
+    topBar.refresh();
     unmaskTargetButton.setButtonText (unmaskTargetText());
-    undoButton.setEnabled (proc.canUndo());
-    redoButton.setEnabled (proc.canRedo());
-    const bool slotB = proc.getActiveAbSlot() == 1;
-    abButton.setButtonText (slotB ? "B" : "A");
-    abButton.setToggleState (slotB, juce::dontSendNotification);
-    copyAbButton.setButtonText (slotB ? "B>A" : "A>B");
 
     int activeCount = 0;
     for (int i = 0; i < kMaxBands; ++i)
@@ -774,8 +587,6 @@ void justEqEditor::refreshControls()
 void justEqEditor::timerCallback()
 {
     lastTel = proc.getTelemetry();
-    undoButton.setEnabled (proc.canUndo());
-    redoButton.setEnabled (proc.canRedo());
 
     // Detect external preset / learn / band add-remove transitions cleanly
     int activeMask = 0;
@@ -792,8 +603,7 @@ void justEqEditor::timerCallback()
         shapeChanged = slopeMenu->isVisible() != shapeUsesSlope (shape) || kGain->isVisible() != shapeUsesGain (shape);
     }
 
-    if (learnButton.getButtonText() != learnButtonText() || presetButton.getButtonText() != proc.presetName() ||
-        chipsOutOfSync || shapeChanged ||
+    if (topBar.pollForChanges() || chipsOutOfSync || shapeChanged ||
         (page == Page::Output && resolutionMenu->isVisible() != (lastTel.params.phaseMode == PhaseMode::LinearPhase)))
     {
         refreshControls();
@@ -830,33 +640,9 @@ void justEqEditor::timerCallback()
     proc.copySpectrumHistory (preHist, postHist, scHist);
     canvas.pushSpectra (preHist, postHist, scHist, lastTel.sidechainActive);
 
-    // Evaluate warning BEFORE updateButton so they never overlap for 1 frame
-    const auto w = proc.currentWarning (lastTel);
-    if (w.text != warning.text)
-    {
-        warning = w;
-        warningButton.setButtonText (w.text);
-        warningButton.setVisible (w.text.isNotEmpty());
-        resized();
-        repaint (readoutArea);
-    }
-
-    const auto newer = proc.newerVersion();
-    if (newer != lastCheckedUpdateVersion)
-    {
-        lastCheckedUpdateVersion = newer;
-        cachedUpdateDismissed = newer.isNotEmpty() && justeq::UpdateCheck::wasDismissed (newer);
-    }
-    const bool showUpdate = warning.text.isEmpty() && newer.isNotEmpty() && !cachedUpdateDismissed;
-    if (showUpdate != updateButton.isVisible())
-    {
-        updateButton.setButtonText ("justEq " + newer + " is out");
-        updateButton.setVisible (showUpdate);
-        resized();
-    }
-
+    alerts.update (lastTel);
     repaint (readoutArea);
-    if (page == Page::Ai) repaint (aiStatusArea);
+    if (page == Page::Ai) repaint (learnPanel.resultArea);
     if (page == Page::Mix && ++mixTick % 6 == 0) // 5 Hz is plenty for slow-moving mix spectra
         mixView.update (proc.mixSnapshot(), proc.getUnmaskPeer());
 }
@@ -865,13 +651,9 @@ void justEqEditor::paint (juce::Graphics& g)
 {
     paintBackground (g, getLocalBounds());
 
-    paintWordmark (g, "Eq", wordmarkArea);
-    paintTabsBox (g, tabsBox);
-
-    // The page's card, with a hairline under its header.
-    paintPanel (g, cardArea);
-    g.setColour (Palette::hairline);
-    g.drawHorizontalLine (cardDividerY, (float) cardArea.getX() + 1.0f, (float) cardArea.getRight() - 1.0f);
+    topBar.paint (g);
+    pageTabs.paint (g);
+    panel.paint (g);
 
     // Readout strip: INPUT / OUTPUT LUFS, PHASE, AUTO-GAIN, SC status
     {
@@ -897,7 +679,7 @@ void justEqEditor::paint (juce::Graphics& g)
         if (lastTel.params.autoGain && hasSignal) item ("AUTO", fmtSignedDb (lastTel.autoGainDb), Palette::accentTo);
         if (lastTel.sidechainActive) item ("SIDECHAIN", "ACTIVE", Palette::scLine);
 
-        if (!warningButton.isVisible() && !updateButton.isVisible())
+        if (!alerts.visible())
         {
             const juce::String ph = juce::String (phaseModeName (lastTel.params.phaseMode)).toUpperCase() +
                                     (justeq::SpectralDynamics::isUsed (lastTel.params) ? " + SPECTRAL" : "") + "  (" +
@@ -910,7 +692,7 @@ void justEqEditor::paint (juce::Graphics& g)
 
     if (quickButtons[0]->isVisible())
     {
-        auto h = cardArea.withHeight (42).reduced (24, 0);
+        auto h = panel.bounds.withHeight (panel.headerHeight).reduced (24, 0);
         g.setFont (font (Weight::SemiBold, 14.5f));
         g.setColour (Palette::text);
         g.drawText ("Quick add", h.removeFromLeft (108), juce::Justification::centredLeft);
@@ -922,7 +704,7 @@ void justEqEditor::paint (juce::Graphics& g)
     // Mix page header
     if (page == Page::Mix)
     {
-        auto h = cardArea.withHeight (42).reduced (24, 0);
+        auto h = panel.bounds.withHeight (panel.headerHeight).reduced (24, 0);
         g.setFont (capsFont (10.0f));
         g.setColour (Palette::dim);
         g.drawText ("MIX  " + dot() + "  " + proc.instanceName().toUpperCase() + "  VS EVERY JUSTEQ ON THIS COMPUTER",
@@ -935,36 +717,15 @@ void justEqEditor::paint (juce::Graphics& g)
 
     // AI page summary & explanation
     if (page == Page::Ai)
-    {
-        auto a = aiStatusArea;
-        g.setFont (capsFont (10.0f));
-        g.setColour (Palette::dim);
-        g.drawText ("LAST SMART LEARN", a.removeFromTop (24), juce::Justification::centredLeft, false);
-
-        const auto summary = proc.statusLine();
-        g.setFont (font (Weight::Regular, 14.0f));
-        g.setColour (summary.isNotEmpty() ? Palette::text : Palette::faint);
-        g.drawFittedText (summary.isNotEmpty()
-                              ? summary
-                              : "Play audio and press Learn (or route an External Sidechain to Smart Unmask).",
-                          a.removeFromTop (22), juce::Justification::centredLeft, 1);
-
-        const auto why = proc.explanation();
-        if (why.isNotEmpty())
-        {
-            g.setFont (font (Weight::Regular, 12.2f));
-            g.setColour (Palette::dim);
-            g.drawFittedText (why, a.removeFromTop (44), juce::Justification::topLeft, 3, 1.0f);
-        }
-        else if (lastTel.detectedConfidence > 0.35f)
-        {
-            g.setFont (font (Weight::Regular, 12.2f));
-            g.setColour (Palette::dim);
-            g.drawText ("Hearing: " + juce::String (profileName (lastTel.detectedProfile)) + dot() + "crest " +
-                            juce::String (lastTel.crestDb, 1) + " dB",
-                        a.removeFromTop (28), juce::Justification::centredLeft, false);
-        }
-    }
+        learnPanel.paint (g, proc, lastTel,
+                          { .hint = "Play audio and press Learn (or route an External Sidechain to Smart Unmask).",
+                            .titleSize = 10.0f,
+                            .detailSize = 12.2f,
+                            .titleHeight = 24,
+                            .detailHeight = 44,
+                            .hearingHeight = 28,
+                            .hearingSize = 12.2f,
+                            .lowercaseProfile = false });
 
     // Output page DSP summary
     if (page == Page::Output)
