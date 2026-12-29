@@ -118,6 +118,7 @@ void checkPresetSave (Processor& proc, const juce::File& file)
         check (!proc.saveUserPreset (directory) && proc.presetName() == previousName &&
                    proc.getCurrentProgram() == previousProgram,
                "Failed preset write preserves the selected name and host program");
+        check (directory.isDirectory(), "Saving a preset never replaces the destination directory");
         directory.deleteFile();
     }
     else

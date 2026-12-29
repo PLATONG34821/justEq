@@ -12,6 +12,8 @@ struct PresetSelection
     template <typename CreateXml>
     bool save (const juce::File& file, const juce::CriticalSection& stateLock, CreateXml createStateXml)
     {
+        // JUCE's Linux file replacement fallback can remove an empty destination directory.
+        if (file.isDirectory()) return false;
         if (!file.getParentDirectory().createDirectory()) return false;
         // The snapshot must contain the new name. Don't hold the state lock during serialization or I/O.
         juce::String previousName;
